@@ -19,10 +19,11 @@ Applications read them with a small .NET library (the client). Keycloak says who
 | [Keycloak guide](keycloak-guide.md) | Keycloak administrators | Setting up organizations, clients, roles and test users so that sign-in and permissions work |
 | [Admin UI manual](admin-ui-manual.md) | Administrators and editors | How to use the admin UI: find and change settings, groups of changes, history and undo, key definitions, shared grants, registry |
 | [Client manual](client-manual.md) | .NET developers | How to add the NuGet package to an application: registration, typed options, health, outages, secret reload, troubleshooting |
+| [Publishing the NuGet package](publishing-nuget.md) | The owner | Version rules, a local dry run, and how to publish to nuget.org, GitHub Packages and Azure DevOps Artifacts |
 
 Each manual can be read alone. Where one needs another, it links to it.
 
-Not in these manuals: how to deploy the service, how to publish the NuGet package, and Kubernetes step-by-step notes. They will come in a
+Not in these manuals: how to deploy the service, and Kubernetes step-by-step notes. They will come in a
 later step. For now, [deploy/README.md](../../deploy/README.md) is the only deployment document, as it is.
 
 ## Quick start in 15 minutes

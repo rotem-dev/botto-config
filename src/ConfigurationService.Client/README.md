@@ -4,7 +4,7 @@
 `IConfiguration` and `IOptionsMonitor<T>`, and keeps them current while the application runs. Changes normally arrive within five
 seconds of being saved.
 
-**The full manual is [docs/manual/client-manual.md](../../docs/manual/client-manual.md)** (in the Configuration Service repository). It
+**The full manual is [docs/manual/client-manual.md](https://github.com/rotem-dev/botto-config/blob/main/docs/manual/client-manual.md)** (in the Configuration Service repository). It
 covers installation, one pair and several pairs, typed options, the name rules, health checks, metrics, logging, outages,
 revocation, secret reload, startup failure and troubleshooting. This page is only a short start.
 
