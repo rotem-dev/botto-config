@@ -708,7 +708,7 @@ Now remove the files and go back to the repository folder:
 ```bash
 cd ~ && shred -u "${SECDIR:?}"/* 2>/dev/null; rm -rf "${SECDIR:?}"; unset SECDIR
 ```
-Find leftovers of earlier tries (for example after a window was closed in the middle of step 8): `ls -d /dev/shm/configuration-test-* /dev/shm/regcfg.* /dev/shm/k3s.yaml 2>/dev/null` (the `regcfg.*` folder is from option (b) of section 4 and holds registry credentials). Remove each one you find with `shred -u <folder>/* 2>/dev/null; rm -rf <folder>`. If `/dev/shm` did not exist, step 8.1 used a folder named `/tmp/tmp.XXXXXX` instead: check `ls -d /tmp/tmp.*` and look inside before you remove anything.
+Find leftovers of earlier tries (for example after a window was closed in the middle of step 8): `ls -d /dev/shm/configuration-test-* /dev/shm/regcfg.* /dev/shm/k3s.yaml 2>/dev/null` (the `regcfg.*` folder is from option (b) of section 4 and holds registry credentials). Remove each folder you find with `shred -u <folder>/* 2>/dev/null; rm -rf <folder>`. For the single file `k3s.yaml` use `shred -u /dev/shm/k3s.yaml`. If `/dev/shm` did not exist, step 8.1 used a folder named `/tmp/tmp.XXXXXX` instead: check `ls -d /tmp/tmp.*` and look inside before you remove anything.
 Keep the passwords only in your password manager.
 
 `shred` is best effort. On journaling file systems (ext4, XFS and others) and on SSDs it cannot promise that old copies are gone. Step 8.1 already makes the secret files in a memory
