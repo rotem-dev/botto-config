@@ -317,7 +317,7 @@ service. Check the current Microsoft pages (search "Azure Artifacts NuGet") befo
 
 1. Decide where the company copy publishes (Part 2 or Part 3). Never publish the company copy to nuget.org.
 2. In the csproj: change `RepositoryUrl` and `PackageProjectUrl` to the company repository. Change `Authors` if wanted.
-3. Consider changing `PackageId` to a company prefix (for example `Contoso.Configuration.Client`). Then the company package can never be
+3. Change `PackageId` for nuget.org (the release workflow refuses the old id there). For a private feed (GitHub Packages or Azure) the change is recommended, not required: use a company prefix (for example `Contoso.Configuration.Client`). Then the company package can never be
    mixed up with the public one. If the same id exists on both feeds, a build can pick the wrong one. In the consumer `nuget.config`, use
    **package source mapping** (`<packageSourceMapping>`) so that each id comes from one named feed only.
 4. Keep the license text (MIT requires the notice to stay with the code). Keep `PackageLicenseExpression`.
@@ -368,7 +368,7 @@ copy** that was not made with the Fork button works as it is. If a company reall
 **What you must do (one time)**
 
 1. Create the nuget.org account and turn on two-factor sign-in (section 4, step 1).
-2. Decide the package id (section 2) and change `<PackageId>` in the csproj, before the first tag. **Hard check:** do not push the first
+2. Decide the package id (section 2) and change `<PackageId>` in the csproj, before the first tag. **Hard check (nuget.org only; the workflow skips it for other feeds):** do not push the first
    tag while `<PackageId>` is still `ConfigurationService.Client`. That id belongs to someone else on nuget.org, so the push would fail
    (or a consumer could restore the wrong package).
 3. Create the nuget.org API key for that id (section 4, Way A).

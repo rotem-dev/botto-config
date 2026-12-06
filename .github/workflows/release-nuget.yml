@@ -69,15 +69,22 @@ jobs:
             ""|nugetorg|github|azure) ;;
             *) echo "PACKAGE_FEED must be empty, nugetorg, github or azure." >&2; exit 1 ;;
           esac
-      - name: The package id must not be the one owned by someone else
+      - name: The package id must not be the one owned by someone else (nuget.org only)
         if: github.event_name == 'push'
+        env:
+          FEED: ${{ vars.PACKAGE_FEED }}
         run: |
+          feed="${FEED,,}"
+          if [ -n "$feed" ] && [ "$feed" != "nugetorg" ]; then
+            echo "Feed '${feed}' is not nuget.org: the package id check is skipped."
+            exit 0
+          fi
           id="$(sed -n 's:.*<PackageId>\(.*\)</PackageId>.*:\1:p' src/ConfigurationService.Client/ConfigurationService.Client.csproj | head -n 1 | tr -d '[:space:]')"
           if [ -z "$id" ]; then
             echo "No <PackageId> found in the client csproj." >&2
             exit 1
           fi
-          if [ "$id" = "ConfigurationService.Client" ]; then
+          if [ "${id,,}" = "configurationservice.client" ]; then
             echo "The package id is still ConfigurationService.Client. That id is owned by someone else on nuget.org. Rename it in the csproj first (docs/manual/publishing-nuget.md, section 2)." >&2
             exit 1
           fi
