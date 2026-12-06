@@ -1400,10 +1400,10 @@ Useful commands: `sudo kubectl -n configuration-test get events --sort-by=.lastT
 ## 19. What was checked, and the "Not tested" list
 
 **Checked (by the platform engineer, on a PC, no cluster):**
-- `sudo kubectl kustomize deploy/k8s/overlays/dev`, `.../test` and `.../prod` render with exit code 0 (sudo kubectl v1.36.1, kustomize v5.8.1). The test render has 14 objects, no ExternalSecret, no leftover placeholder other than the intended `REPLACE_...` values of the overlay.
+- `kubectl kustomize deploy/k8s/overlays/dev`, `.../test` and `.../prod` render with exit code 0 (kubectl v1.36.1, kustomize v5.8.1, on the PC, no sudo). The test render has 15 objects, no ExternalSecret, no leftover placeholder other than the intended placeholders of the overlay.
 - The two optional patches of section 9 (remove `tls`, Service `LoadBalancer`) were rendered.
 - The role, grant, citext and migration-table queries of sections 7 and 11 were run (read only) on the local dev database (PostgreSQL 16) that was set up the same way, and gave the results shown.
-- `sudo kubectl apply --dry-run=client` does **not** work offline: it must ask the cluster which resource kinds exist. It was tried against an address with nothing behind it, and failed with `unable to recognize ... connection refused`. So no client dry run was done.
+- `kubectl apply --dry-run=client` does **not** work offline: it must ask the cluster which resource kinds exist. It was tried against an address with nothing behind it, and failed with `unable to recognize ... connection refused`. So no client dry run was done.
 
 **Not tested:**
 - Everything on a real cluster: apply, the migrate Job, the API, UI and CronJobs running, probes, resource limits, the pod security warnings.
