@@ -1,7 +1,7 @@
 # Configuration Service
 
 Central configuration API (.NET 10, PostgreSQL). Design: `docs/01-configuration-api.md` and the ADRs in `docs/decisions/`.
-User manuals: [docs/manual/README.md](docs/manual/README.md). Publishing the client package: [docs/manual/publishing-nuget.md](docs/manual/publishing-nuget.md).
+User manuals: [docs/manual/README.md](docs/manual/README.md). Publishing the client package: [docs/manual/publishing-nuget.md](docs/manual/publishing-nuget.md). Deploying to a Kubernetes test cluster: [docs/manual/deploy-kubernetes.md](docs/manual/deploy-kubernetes.md).
 Contract: `openapi/v1.yaml` (examples in `openapi/examples/`). The API tests check that the implemented `/v1` routes equal it.
 
 ## Author and license

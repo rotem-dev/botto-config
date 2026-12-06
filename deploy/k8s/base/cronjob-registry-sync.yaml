@@ -6,6 +6,8 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: configuration-registry-sync
+  labels:
+    app.kubernetes.io/component: cron
 spec:
   schedule: "*/5 * * * *"
   timeZone: Etc/UTC

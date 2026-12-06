@@ -5,6 +5,8 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: configuration-retention
+  labels:
+    app.kubernetes.io/component: cron
 spec:
   schedule: "17 2 * * *"
   timeZone: Etc/UTC

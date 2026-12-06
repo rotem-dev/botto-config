@@ -2,6 +2,8 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: configuration-api
+  labels:
+    app.kubernetes.io/component: api   # lets "kubectl apply -k -l" stage the rollout (deploy/README.md)
 spec:
   replicas: 2
   revisionHistoryLimit: 5

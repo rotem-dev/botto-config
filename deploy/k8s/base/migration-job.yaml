@@ -5,6 +5,8 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: configuration-migrate
+  labels:
+    app.kubernetes.io/component: migrate
 spec:
   backoffLimit: 2
   activeDeadlineSeconds: 600

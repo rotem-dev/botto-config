@@ -8,6 +8,8 @@ data:
   # Do not set ASPNETCORE_URLS: it takes precedence over ASPNETCORE_HTTP_PORTS and the image no longer sets it.
   ASPNETCORE_HTTP_PORTS: "8080;9090"
   Service__OperationsPort: "9090"
+  # Label shown in the admin UI band. Must equal the UI's UI_ENVIRONMENT_NAME (the UI warns if not). Overlays set it.
+  Service__EnvironmentName: "REPLACE_ME"
   Authentication__Authority: "https://keycloak.example.invalid/realms/REPLACE_ME"
   Authentication__Audience: "configuration-api"
   Notifications__PollIntervalMs: "1000"

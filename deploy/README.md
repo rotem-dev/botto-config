@@ -102,10 +102,12 @@ What the owner must do on GitHub:
 Not tested: the workflow has not run on GitHub (no push, no login, no registry). The two Docker builds were run locally and not pushed.
 
 ## Kubernetes layout
+Step-by-step guide for the on-premise test cluster (k3s): [docs/manual/deploy-kubernetes.md](../docs/manual/deploy-kubernetes.md).
+
 `deploy/k8s/base` (Deployment with 2 replicas, rolling update with zero unavailable, PDB, Service, Ingress, migration Job,
 retention CronJob, ExternalSecret placeholder) and `deploy/k8s/overlays/{dev,test,prod}` (namespace, image
 registry/tag, Keycloak authority/audience, `Notifications__PollIntervalMs`, host, replicas: 2/2/3).
-Render: `kubectl kustomize deploy/k8s/overlays/prod`. Replace every `example.invalid`, `REPLACE_*` and the image tag.
+`deploy/k8s/components/admin-ui` holds the admin UI (Deployment, Service, Ingress, and a NetworkPolicy rule for UI to API traffic); only `overlays/test` uses it so far. Render: `kubectl kustomize deploy/k8s/overlays/prod`. Replace every `example.invalid`, `REPLACE_*` and the image tag.
 
 Poll interval: 1000 ms in every environment (ADR-0003: keep at or below 2000 ms to hold the 5 s notification budget).
 
@@ -179,7 +181,7 @@ names. Scrape `/metrics` on port 9090 (commit counts, delivery latency, poll fai
 Dashboards/alerts are not included yet.
 
 ## Later (not done; only after API, client package and admin UI are finished)
-- Kubernetes for the admin UI: Deployment (read-only root filesystem, `emptyDir` on `/tmp`, runAsNonRoot 101, probes on `/ui-health`,
+- Kubernetes for the admin UI (a first version is in `deploy/k8s/components/admin-ui`, used by the test overlay and not run on a cluster; HSTS, production overlay and monitoring remain): Deployment (read-only root filesystem, `emptyDir` on `/tmp`, runAsNonRoot 101, probes on `/ui-health`,
   small resources), Service, ConfigMap with the `UI_*` values per environment, Ingress path `/` on the API host (`/v1` keeps going
   straight to the API), HSTS at the ingress, NetworkPolicy. Set `UI_API_UPSTREAM` to the full service name (nginx does not use DNS
   search domains), although behind this ingress the proxy is not used.

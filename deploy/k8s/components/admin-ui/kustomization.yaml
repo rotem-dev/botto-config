@@ -1,0 +1,27 @@
+# Optional component: the admin UI (nginx, same image family as the API). Add it to an overlay with
+#   components:
+#     - ../../components/admin-ui
+# The overlay must also: set the image (images: configuration-admin-ui), set the host and class of the Ingress, and create the
+# ConfigMap `configuration-admin-ui` with a configMapGenerator (a component cannot merge into a generator). Keys, all public:
+# UI_ENVIRONMENT_NAME (= Service__EnvironmentName of the API), UI_ENVIRONMENT_KIND, UI_KEYCLOAK_AUTHORITY (= Authentication__Authority),
+# UI_KEYCLOAK_CLIENT_ID, UI_API_UPSTREAM (configuration-api.<namespace>.svc.cluster.local:80). See overlays/test and
+# deploy/README.md, "Admin UI image". Not used by dev and prod yet.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml
+patches:
+  # The UI pods call the API (/v1/admin/ proxy) on port 8080 from inside the namespace.
+  - target: {kind: NetworkPolicy, name: configuration-api}
+    patch: |-
+      - op: add
+        path: /spec/ingress/-
+        value:
+          from:
+            - podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: configuration-admin-ui
+          ports:
+            - {protocol: TCP, port: 8080}

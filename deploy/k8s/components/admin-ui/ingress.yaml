@@ -1,0 +1,22 @@
+# The whole UI on its own host. /v1/admin/ is proxied by the UI's nginx to the API (same origin, no CORS); other /v1 paths
+# are 404 here. Runtime clients use the API host (base/ingress.yaml). Host, class and TLS secret are set per overlay.
+# The API ingress and this one may share one host: /v1 is the longer prefix and goes to the API.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: configuration-admin-ui
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [admin.example.invalid]
+      secretName: configuration-admin-ui-tls
+  rules:
+    - host: admin.example.invalid
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: configuration-admin-ui
+                port: {name: http}

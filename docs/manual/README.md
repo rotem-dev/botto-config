@@ -20,11 +20,12 @@ Applications read them with a small .NET library (the client). Keycloak says who
 | [Admin UI manual](admin-ui-manual.md) | Administrators and editors | How to use the admin UI: find and change settings, groups of changes, history and undo, key definitions, shared grants, registry |
 | [Client manual](client-manual.md) | .NET developers | How to add the NuGet package to an application: registration, typed options, health, outages, secret reload, troubleshooting |
 | [Publishing the NuGet package](publishing-nuget.md) | The owner | Version rules, a local dry run, and how to publish to nuget.org, GitHub Packages and Azure DevOps Artifacts |
+| [Deploy to the test cluster (Kubernetes)](deploy-kubernetes.md) | The owner and operators | Step by step: images, PostgreSQL roles, Secrets, overlay, migrate, API, admin UI, ingress and TLS, backup and restore, upgrade. Not yet tested on a real cluster |
 
 Each manual can be read alone. Where one needs another, it links to it.
 
-Not in these manuals: how to deploy the service, and Kubernetes step-by-step notes. They will come in a
-later step. For now, [deploy/README.md](../../deploy/README.md) is the only deployment document, as it is.
+Deployment: the step-by-step guide for the on-premise test cluster is [deploy-kubernetes.md](deploy-kubernetes.md). The
+reference notes for images, CI and the manifests are in [deploy/README.md](../../deploy/README.md).
 
 ## Quick start in 15 minutes
 

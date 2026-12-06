@@ -1,29 +1,89 @@
+# TEST cluster (on-premise, k3s with Traefik). Step-by-step guide: docs/manual/deploy-kubernetes.md.
+# Fill in every placeholder value (the upper-case words in the values below) before use; the guide has a check for it.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: configuration-test
+namespace: configuration-test            # change it only together with UI_API_UPSTREAM below
 resources:
   - ../../base
+components:
+  - ../../components/admin-ui
 images:
+  # Pin a version tag (for example 0.3.0) or a digest (use "digest: sha256:..." instead of newTag).
+  # Local image without a registry (guide, option c): newName configuration-api, and the tag you built.
   - name: configuration-api
-    newName: registry.example.invalid/configuration-api
+    newName: ghcr.io/rotem-dev/botto-config-api
+    newTag: REPLACE_WITH_RELEASE_TAG
+  - name: configuration-admin-ui
+    newName: ghcr.io/rotem-dev/botto-config-admin-ui
     newTag: REPLACE_WITH_RELEASE_TAG
 configMapGenerator:
   - name: configuration-api
     behavior: merge
     literals:
-      - Authentication__Authority=https://keycloak-test.example.invalid/realms/configuration-test
+      # The issuer: https://<keycloak-host>[/<path>]/realms/<realm>. It must equal the "iss" claim of the tokens.
+      - Authentication__Authority=https://REPLACE_KEYCLOAK_HOST/realms/REPLACE_REALM
       - Authentication__Audience=configuration-api
+      # Only if Keycloak is plain http on this test network (never in production):
+      # - Authentication__RequireHttpsMetadata=false
+      - Service__EnvironmentName=test
       - Notifications__PollIntervalMs=1000
-      - KeycloakSync__ClientId=configuration-registry-sync-test
+      - KeycloakSync__ClientId=configuration-registry-sync
+      # Stays false in test and production (ADR-0002).
+      - Authorization__OrganizationClaimsEnabled=false
+  - name: configuration-admin-ui
+    # Public values only. Created here (a component cannot hold it). The name gets a hash suffix, so a change restarts the UI pods.
+    literals:
+      - UI_ENVIRONMENT_NAME=test
+      - UI_ENVIRONMENT_KIND=test
+      - UI_KEYCLOAK_AUTHORITY=https://REPLACE_KEYCLOAK_HOST/realms/REPLACE_REALM
+      - UI_KEYCLOAK_CLIENT_ID=configuration-admin-ui
+      # configuration-api.<namespace>.svc.cluster.local:80  (namespace as above; "cluster.local" is the k3s default)
+      - UI_API_UPSTREAM=configuration-api.configuration-test.svc.cluster.local:80
 patches:
+  # No External Secrets Operator on this cluster: the two Secrets are created by hand (guide, section 6).
+  - target: {kind: ExternalSecret, name: configuration-db}
+    patch: |-
+      $patch: delete
+      apiVersion: external-secrets.io/v1beta1
+      kind: ExternalSecret
+      metadata:
+        name: configuration-db
+  - target: {kind: ExternalSecret, name: configuration-keycloak-sync}
+    patch: |-
+      $patch: delete
+      apiVersion: external-secrets.io/v1beta1
+      kind: ExternalSecret
+      metadata:
+        name: configuration-keycloak-sync
+  # k3s ships Traefik (class "traefik") in kube-system. The nginx annotations in the base are ignored by Traefik.
   - target: {kind: Ingress, name: configuration-api}
     patch: |-
       - op: replace
+        path: /spec/ingressClassName
+        value: traefik
+      - op: replace
         path: /spec/rules/0/host
-        value: configuration-test.example.invalid
+        value: REPLACE_API_HOST
       - op: replace
         path: /spec/tls/0/hosts/0
-        value: configuration-test.example.invalid
+        value: REPLACE_API_HOST
+  - target: {kind: Ingress, name: configuration-admin-ui}
+    patch: |-
+      - op: replace
+        path: /spec/ingressClassName
+        value: traefik
+      - op: replace
+        path: /spec/rules/0/host
+        value: REPLACE_UI_HOST
+      - op: replace
+        path: /spec/tls/0/hosts/0
+        value: REPLACE_UI_HOST
+  # Port 8080 of the API is reachable from the ingress controller: on k3s that is kube-system, not ingress-nginx.
+  - target: {kind: NetworkPolicy, name: configuration-api}
+    patch: |-
+      - op: replace
+        path: /spec/ingress/0/from/0/namespaceSelector/matchLabels/kubernetes.io~1metadata.name
+        value: kube-system
   - target: {kind: Deployment, name: configuration-api}
     patch: |-
       - op: replace

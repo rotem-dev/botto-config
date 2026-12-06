@@ -14,6 +14,7 @@ configMapGenerator:
       - Authentication__Authority=https://keycloak-dev.example.invalid/realms/configuration-dev
       - Authentication__Audience=configuration-api
       - Notifications__PollIntervalMs=1000
+      - Service__EnvironmentName=dev
       - KeycloakSync__ClientId=configuration-registry-sync-dev
 patches:
   - target: {kind: Ingress, name: configuration-api}
