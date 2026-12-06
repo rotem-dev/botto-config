@@ -69,11 +69,11 @@ Things that go wrong with `sudo` (read once):
 
 ```bash
 sudo install -m 600 -o "$USER" /etc/rancher/k3s/k3s.yaml /dev/shm/k3s.yaml   # in memory, so it never reaches the disk
-# on your PC: scp <USER>@172.18.158.21:/dev/shm/k3s.yaml <path in your user profile>
+# on your PC: scp <USER>@<NODE_IP>:/dev/shm/k3s.yaml <path in your user profile>
 shred -u /dev/shm/k3s.yaml  # on the node, after the copy arrived
 ```
 If not: if `/dev/shm` does not exist on the node, use `~/k3s.yaml` in all three lines instead.
-On Windows, keep the file in your user profile only, never in a synced folder (OneDrive), and never commit it. In the copy replace `https://127.0.0.1:6443` with `https://172.18.158.21:6443` (the node's address, **from the owner's cluster output**). Then set the path of the copy: in bash `export KUBECONFIG=<path of the copy>`, in PowerShell `$env:KUBECONFIG = '<path of the copy>'` (this lasts for that window only). Then use plain `kubectl` (leave `sudo` out of every command).
+On Windows, keep the file in your user profile only, never in a synced folder (OneDrive), and never commit it. In the copy replace `https://127.0.0.1:6443` with `https://<NODE_IP>:6443` (the node's address, **from the owner's cluster output**). Then set the path of the copy: in bash `export KUBECONFIG=<path of the copy>`, in PowerShell `$env:KUBECONFIG = '<path of the copy>'` (this lasts for that window only). Then use plain `kubectl` (leave `sudo` out of every command).
 **That file is full cluster-admin access: keep it private, never commit it, and never copy it into a chat or a ticket.**
 It holds a cluster-admin client certificate, and such a certificate cannot simply be revoked. For day-to-day work, a later step should be a namespace-limited identity (a ServiceAccount with a Role only in `configuration-test`). (**Not tested.** The k3s API certificate lists the node's IP, so TLS should match; if `kubectl` complains
 about the certificate name, tell the cluster admin.) Commands that read files in this repository need the repository on that PC.
@@ -133,9 +133,9 @@ sudo kubectl get nodes -o wide
 sudo kubectl cluster-info
 ```
 
-**You should see:** the host name `blik-kubernetes-node` (**From the owner's cluster output**), one node of the same name `Ready`, and a `cluster-info` that points to this server.
+**You should see:** the host name `<NODE_NAME>` (**From the owner's cluster output**), one node of the same name `Ready`, and a `cluster-info` that points to this server.
 
-**If not:** if you are on another machine, stop and fix this first. If you use `kubectl` on your PC with a copied `k3s.yaml` (section 0), run `kubectl config current-context` and `kubectl cluster-info` (plain `kubectl`, no `sudo`, on the PC): the address must be `https://172.18.158.21:6443`.
+**If not:** if you are on another machine, stop and fix this first. If you use `kubectl` on your PC with a copied `k3s.yaml` (section 0), run `kubectl config current-context` and `kubectl cluster-info` (plain `kubectl`, no `sudo`, on the PC): the address must be `https://<NODE_IP>:6443`.
 If the current context says `docker-desktop`, you are talking to Docker Desktop on your PC, **not** your test server.
 
 To be extra safe, name the namespace with `-n` in every command (this guide does that), and look at the node name before each big step (steps 11 and 14).
@@ -150,11 +150,11 @@ Write these down (a text note on your PC is fine, **not** secrets). You need the
 |---|---|---|
 | PostgreSQL namespace and address | **From the owner's cluster output:** namespace `databases`, address `postgres.databases.svc.cluster.local:5432`. Step 3.5 confirms it | `databases` |
 | PostgreSQL version | step 7.1 (must be **15 or newer**) | 16.x |
-| The node address | **From the owner's cluster output:** `172.18.158.21`. Step 3.1 confirms it | `172.18.158.21` |
+| The node address | **From the owner's cluster output:** `<NODE_IP>`. Step 3.1 confirms it | `<NODE_IP>` |
 | `<KEYCLOAK_HOST>` and `<REALM>` | your Keycloak administrator. The realm for this service is proposed as `configuration-test` (not confirmed) | `keycloak.test.local` (host only), `configuration-test` |
 | `<KEYCLOAK_BASE>` | `https://<KEYCLOAK_HOST>`, and `/auth` after it if your Keycloak has that prefix | `https://keycloak.test.local` |
 | The Keycloak issuer | `<KEYCLOAK_BASE>/realms/<REALM>` | `https://keycloak.test.local/realms/configuration-test` |
-| `config-ui.<DOMAIN>`, `config-api.<DOMAIN>` | **decided by the owner:** two names, both to `172.18.158.21`. The real domain comes later (section 9) | |
+| `config-ui.<DOMAIN>`, `config-api.<DOMAIN>` | **decided by the owner:** two names, both to `<NODE_IP>`. The real domain comes later (section 9) | |
 | `<GITHUB_OWNER>` | the GitHub account or organization that published the images (section 4) | your account or your company's organization, lower case |
 | `<VERSION>` | the release you want (section 4) | `0.3.0` |
 
@@ -172,7 +172,7 @@ what you see and tell the person who maintains this guide.
 | Fact (**From the owner's cluster output**) | Confirmed in |
 |---|---|
 | k3s, client and server `v1.37.2+k3s1`, kustomize 5.8.1 in `kubectl` | 3.1 |
-| One node `blik-kubernetes-node`, role control-plane, Ubuntu 26.04 LTS, amd64, containerd `2.3.7-k3s1`, internal IP `172.18.158.21` | 3.1 |
+| One node `<NODE_NAME>`, role control-plane, Ubuntu 26.04 LTS, amd64, containerd `2.3.7-k3s1`, internal IP `<NODE_IP>` | 3.1 |
 | Ingress class `traefik` (default), running in `kube-system` | 3.2 |
 | The `postgres` Service is a LoadBalancer on the same node IP: k3s's built-in ServiceLB (svclb), not MetalLB | 3.2 and 3.5 |
 | Storage class `local-path` (default, reclaim policy Delete, WaitForFirstConsumer) | 3.4 |
@@ -188,7 +188,7 @@ sudo kubectl get nodes -o wide
 sudo kubectl version
 ```
 
-**You should see:** one node `blik-kubernetes-node`, `Ready`, ROLES `control-plane` (and maybe `master`), `VERSION` `v1.37.2+k3s1`, `INTERNAL-IP` `172.18.158.21`, OS `Ubuntu 26.04 LTS`,
+**You should see:** one node `<NODE_NAME>`, `Ready`, ROLES `control-plane` (and maybe `master`), `VERSION` `v1.37.2+k3s1`, `INTERNAL-IP` `<NODE_IP>`, OS `Ubuntu 26.04 LTS`,
 `CONTAINER-RUNTIME` `containerd://2.3.7-k3s1`. `Client Version` and `Server Version` are both `v1.37.2+k3s1`.
 
 **One node means no real high availability** (see section 15, "One node"). Several of the notes below depend on this.
@@ -204,9 +204,9 @@ sudo kubectl get ingressclass
 sudo kubectl get svc -A | grep LoadBalancer
 ```
 
-**You should see:** a `traefik` pod `Running` in `kube-system`, a Service `traefik` of type `LoadBalancer` with `EXTERNAL-IP` `172.18.158.21` and ports `80` and `443`, `svclb-...` pods for it (these are k3s's built-in
-load balancer, ServiceLB), an ingress class `traefik` marked default, and the `postgres` Service in `databases` also `LoadBalancer` with the **same** address `172.18.158.21` (port `5432`).
-**`config-ui.<DOMAIN>` and `config-api.<DOMAIN>` must resolve to `172.18.158.21`** (section 9).
+**You should see:** a `traefik` pod `Running` in `kube-system`, a Service `traefik` of type `LoadBalancer` with `EXTERNAL-IP` `<NODE_IP>` and ports `80` and `443`, `svclb-...` pods for it (these are k3s's built-in
+load balancer, ServiceLB), an ingress class `traefik` marked default, and the `postgres` Service in `databases` also `LoadBalancer` with the **same** address `<NODE_IP>` (port `5432`).
+**`config-ui.<DOMAIN>` and `config-api.<DOMAIN>` must resolve to `<NODE_IP>`** (section 9).
 
 **If not:** if Traefik is missing (k3s `--disable traefik`), another ingress controller is used: take its class name for section 10 and its namespace for the network rule patch. If there is no ingress controller at all, read section 9, option D.
 If you see `MetalLB` pods instead of `svclb`, the load balancer is MetalLB and the notes in section 16 change a little.
@@ -293,7 +293,7 @@ sudo kubectl -n databases get svc,statefulset,pvc
 ```
 
 **You should see:** the namespaces `databases`, `infra`, `default`, `kube-system`, `azure-arc`, `azure-arc-release` and `arc-workload-identity`. In `databases`: the StatefulSet `postgres` (`1/1`, pod `postgres-0`), the Services `postgres`
-(type `LoadBalancer`, `EXTERNAL-IP 172.18.158.21`, port `5432`) and `postgres-headless` (`ClusterIP None`), and the claim from 3.4.
+(type `LoadBalancer`, `EXTERNAL-IP <NODE_IP>`, port `5432`) and `postgres-headless` (`ClusterIP None`), and the claim from 3.4.
 So **the address the service uses is `postgres.databases.svc.cluster.local:5432`**. It is the same Service name from every namespace, and it stays inside the cluster.
 
 **If not:** another namespace or Service name: use what you see, and replace `databases` and `postgres` in step 7 and 8 and in sections 13, 14 and 16.
@@ -727,13 +727,13 @@ Give that right to as few people as possible. k3s can encrypt Secrets on disk (`
 
 ## 9. Choose how people reach the service (Ingress, Traefik, TLS, DNS)
 
-**Decided by the owner:** two host names, one for the UI and one for the API, both pointing to the node address `172.18.158.21`. The real names are **not given yet**. This guide writes them as `config-ui.<DOMAIN>` and `config-api.<DOMAIN>` (replace `<DOMAIN>` with your real domain when the names arrive). The certificate is the owner's **existing Let's Encrypt certificate** (steps 9.1 to 9.4).
+**Decided by the owner:** two host names, one for the UI and one for the API, both pointing to the node address `<NODE_IP>`. The real names are **not given yet**. This guide writes them as `config-ui.<DOMAIN>` and `config-api.<DOMAIN>` (replace `<DOMAIN>` with your real domain when the names arrive). The certificate is the owner's **existing Let's Encrypt certificate** (steps 9.1 to 9.4).
 
 The admin UI must be reached through HTTPS in real use. Reason: the sign-in uses PKCE (a secure code
 exchange) in the browser, and browsers give the needed crypto functions only to HTTPS pages (and to `localhost`). Over plain `http://config-ui.<DOMAIN>` sign-in is
 expected to fail with a message about missing crypto support. **Not tested.** The sign-in cookie and the Keycloak settings also assume HTTPS.
 
-**How Traefik is set up on k3s.** Traefik listens on the node address `172.18.158.21` (**From the owner's cluster output**) on two entry points: **`web`** (port 80, plain HTTP) and **`websecure`** (port 443, HTTPS).
+**How Traefik is set up on k3s.** Traefik listens on the node address `<NODE_IP>` (**From the owner's cluster output**) on two entry points: **`web`** (port 80, plain HTTP) and **`websecure`** (port 443, HTTPS).
 The test overlay puts the annotation `traefik.ingress.kubernetes.io/router.entrypoints: websecure` on both Ingresses, so they are served **only** on HTTPS and tokens never travel over plain HTTP. (This is the k3s default setup; **Not tested**. Step 3.2 shows the ports.)
 
 Two names are used:
@@ -742,13 +742,13 @@ Two names are used:
 
 ### DNS: the names must reach the node
 
-Both names must resolve to **`172.18.158.21`**. Two ways:
-- **Internal DNS:** ask IT for two `A` records (`config-ui.<DOMAIN>` and `config-api.<DOMAIN>`, both to `172.18.158.21`). Best: it works for every PC and every application.
-- **A hosts file on each PC** (quick test only). Linux and macOS: `/etc/hosts`. Windows: `C:\Windows\System32\drivers\etc\hosts` (edit as administrator). Add one line: `172.18.158.21  config-ui.<DOMAIN>  config-api.<DOMAIN>`.
+Both names must resolve to **`<NODE_IP>`**. Two ways:
+- **Internal DNS:** ask IT for two `A` records (`config-ui.<DOMAIN>` and `config-api.<DOMAIN>`, both to `<NODE_IP>`). Best: it works for every PC and every application.
+- **A hosts file on each PC** (quick test only). Linux and macOS: `/etc/hosts`. Windows: `C:\Windows\System32\drivers\etc\hosts` (edit as administrator). Add one line: `<NODE_IP>  config-ui.<DOMAIN>  config-api.<DOMAIN>`.
 
 The **cluster** must also resolve `<KEYCLOAK_HOST>` (the API calls Keycloak from inside the cluster, step 12.2). A hosts-file entry on your PC does **not** help the pods.
 
-Check from your PC: `ping config-ui.<DOMAIN>` (or `nslookup config-ui.<DOMAIN>`) shows `172.18.158.21`. **If not:** the record or the hosts line is wrong, or the PC uses another DNS server first.
+Check from your PC: `ping config-ui.<DOMAIN>` (or `nslookup config-ui.<DOMAIN>`) shows `<NODE_IP>`. **If not:** the record or the hosts line is wrong, or the PC uses another DNS server first.
 
 ### The certificate: your existing Let's Encrypt certificate (the default)
 
@@ -834,7 +834,7 @@ cd ~ && shred -u "${TLSDIR:?}"/privkey.pem; rm -rf "${TLSDIR:?}"; unset TLSDIR
 **You should see:** `secret/<TLS_SECRET_NAME> replaced`. If not: `not found`: the Secret does not exist yet, so create it with step 9.2. Traefik picks up the changed Secret by itself, with no restart (**Not tested**). Check the date the front door serves now:
 
 ```bash
-openssl s_client -connect 172.18.158.21:443 -servername config-ui.<DOMAIN> </dev/null 2>/dev/null | openssl x509 -noout -enddate
+openssl s_client -connect <NODE_IP>:443 -servername config-ui.<DOMAIN> </dev/null 2>/dev/null | openssl x509 -noout -enddate
 ```
 **You should see:** `notAfter=` with the new date. **If not:** it still shows the old date: wait a minute and repeat; check the Secret name in the Ingress (step 9.3); as a last step restart Traefik: `sudo kubectl -n kube-system rollout restart deploy/traefik` (this briefly interrupts all sites on this Traefik; **Not tested**). If it shows "TRAEFIK DEFAULT CERT", the Secret name is wrong or the Secret is missing. Also check the API name with `-servername config-api.<DOMAIN>`.
 
@@ -869,7 +869,7 @@ Only if you chose them. Add to the `patches:` list in the overlay (section 10). 
         value: 8081
 ```
 **Option E and port 8081.** k3s's built-in load balancer (ServiceLB) opens the Service port on the node itself. Traefik already holds ports 80 and 443 there, so a LoadBalancer Service on port 80 would clash with it (pending or failing). The patch
-therefore uses port 8081; call the API as `http://172.18.158.21:8081/v1/...`. Pick another free port if 8081 is taken (the PostgreSQL Service already holds 5432 on the same address). Note that the UI proxy (`UI_API_UPSTREAM`) uses the **cluster** address on port 80 (`configuration-api.<namespace>.svc.cluster.local:80`); with this patch change it to `:8081`.
+therefore uses port 8081; call the API as `http://<NODE_IP>:8081/v1/...`. Pick another free port if 8081 is taken (the PostgreSQL Service already holds 5432 on the same address). Note that the UI proxy (`UI_API_UPSTREAM`) uses the **cluster** address on port 80 (`configuration-api.<namespace>.svc.cluster.local:80`); with this patch change it to `:8081`.
 
 Then skip steps 9.1 to 9.4 (no TLS secret) and use `http://` instead of `https://` in this guide (and in Keycloak). **Not tested.**
 Option E also needs its own NetworkPolicy rule for the traffic from outside (section 13). **If you get a timeout, check the NetworkPolicy (section 13).**
@@ -1117,7 +1117,7 @@ refuses; check it from the node with `curl` and from the Keycloak side. If the p
 
 ### Step 12.3. Through the front door (Ingress)
 
-Make sure `config-ui.<DOMAIN>` and `config-api.<DOMAIN>` resolve to `172.18.158.21`, the node address that Traefik uses (DNS or hosts file, section 9). Then, from your PC:
+Make sure `config-ui.<DOMAIN>` and `config-api.<DOMAIN>` resolve to `<NODE_IP>`, the node address that Traefik uses (DNS or hosts file, section 9). Then, from your PC:
 
 ```bash
 curl -k -s -o /dev/null -w "ui: %{http_code}\n"            https://config-ui.<DOMAIN>/ui-health
@@ -1394,14 +1394,14 @@ Each migration runs in its own database transaction. A failed one leaves **nothi
 This cluster has **one node** (**From the owner's cluster output**), so there is no real high availability. Replicas (2 API pods, 2 UI pods) are still useful: a rolling update replaces pods one at a time, and the PodDisruptionBudget (`minAvailable: 1`) stops a voluntary eviction from removing both API pods at once.
 But if the node reboots or is down, **everything is down**, including PostgreSQL. Applications keep their last values (the client keeps serving its last snapshot) and recover when the node is back. Plan reboots for a quiet time.
 
-**`sudo kubectl drain` can hang on one node.** `sudo kubectl drain blik-kubernetes-node --ignore-daemonsets --delete-emptydir-data` tries to evict the API pods. With only one node they have nowhere to go and the budget (`minAvailable: 1`) can make the drain wait forever
+**`sudo kubectl drain` can hang on one node.** `sudo kubectl drain <NODE_NAME> --ignore-daemonsets --delete-emptydir-data` tries to evict the API pods. With only one node they have nowhere to go and the budget (`minAvailable: 1`) can make the drain wait forever
 (it prints `Cannot evict pod as it would violate the pod's disruption budget`). Ways out (**Not tested**), in the order I recommend:
 1. Do not drain, and just run `sudo reboot`. This is the simplest way, but it is not clean. Stopping the k3s service does **not** stop the pods (the containers keep running), so do not rely on that. On a reboot the pods may be killed without their normal shutdown wait,
    because graceful node shutdown is off by default in the kubelet (the node agent). PostgreSQL recovers from its write-ahead log (WAL) after such a kill, but the stop is not clean.
 2. **Recommended before a planned reboot:** scale down first so nothing blocks and everything stops in order: `sudo kubectl -n configuration-test scale deploy/configuration-api --replicas=0` (and the UI the same way), drain, do the work, then scale back to 2 (and `rollout status`).
    Stop the PostgreSQL pod the same way if you can (it is another team's StatefulSet: ask first).
 3. Or delete the budget for the maintenance and apply the overlay again afterwards: `sudo kubectl -n configuration-test delete pdb configuration-api`, then `sudo kubectl apply -k deploy/k8s/overlays/test`.
-After the node is back: `sudo kubectl uncordon blik-kubernetes-node` (only if you drained), and check section 12.1.
+After the node is back: `sudo kubectl uncordon <NODE_NAME>` (only if you drained), and check section 12.1.
 
 Optional, for a safer plain reboot: turn on graceful node shutdown in the kubelet with the k3s settings `kubelet-arg: ["shutdown-grace-period=90s", "shutdown-grace-period-critical-pods=30s"]` in `/etc/rancher/k3s/config.yaml`, then restart k3s. (**Not tested.**)
 
@@ -1417,10 +1417,10 @@ Optional, for a safer plain reboot: turn on graceful node shutdown in the kubele
 
 ## 16. Security notes
 
-**1. The PostgreSQL Service is a LoadBalancer.** On your cluster the `postgres` Service in `databases` is of type `LoadBalancer`, with the node address (**From the owner's cluster output**). So the database port is reachable at **`172.18.158.21:5432`** from the
+**1. The PostgreSQL Service is a LoadBalancer.** On your cluster the `postgres` Service in `databases` is of type `LoadBalancer`, with the node address (**From the owner's cluster output**). So the database port is reachable at **`<NODE_IP>:5432`** from the
 network **outside** the cluster, not only from pods. Why this matters: anyone on that network can try to guess passwords of **every** role in the server (the admin `postgres` role included), and
 all databases on it are exposed to those guesses, not only `configuration`. The `configuration` service does not need this: it uses the cluster name `postgres.databases.svc.cluster.local`, which stays
-inside the cluster. **The API must always use that in-cluster address, never `172.18.158.21:5432`.** This guide changes nothing here. **The owner keeps the Service as it is for now (a LoadBalancer). IT will handle it later. Do not change it now.** Everything below is a **later security task (before production, for IT)**; it is kept here so that the explanation is not lost. Nothing in this deploy flow depends on the outside address: the API and the jobs use only `postgres.databases.svc.cluster.local:5432`. Recommended goal for later: `ClusterIP` (item 5). Items 2 to 4 are only partial steps. Order (**open question 4**):
+inside the cluster. **The API must always use that in-cluster address, never `<NODE_IP>:5432`.** This guide changes nothing here. **The owner keeps the Service as it is for now (a LoadBalancer). IT will handle it later. Do not change it now.** Everything below is a **later security task (before production, for IT)**; it is kept here so that the explanation is not lost. Nothing in this deploy flow depends on the outside address: the API and the jobs use only `postgres.databases.svc.cluster.local:5432`. Recommended goal for later: `ClusterIP` (item 5). Items 2 to 4 are only partial steps. Order (**open question 4**):
    1. **First find out who uses the outside address** (other applications, admin tools such as a desktop database client, backups, other namespaces). Look at the PostgreSQL log, `sudo kubectl -n databases logs postgres-0 | grep -i connection`, or ask your colleagues. The `grep connection` only finds something if PostgreSQL has `log_connections` turned on; if it is off, the log shows nothing and that proves nothing. (**Not tested.**)
    2. **Limit the allowed source addresses on the Service itself** with `spec.loadBalancerSourceRanges`. k3s's built-in load balancer (ServiceLB) honours it, and use inside the cluster through the ClusterIP address is not affected. Put in the address of every admin PC or server that needs the outside port (the example shows one):
       ```bash
@@ -1433,21 +1433,21 @@ inside the cluster. **The API must always use that in-cluster address, never `17
       sudo kubectl -n databases get svc postgres
       ```
       In the PORT(S) column you see `5432:3xxxx/TCP`: the number after the colon is the NodePort. So **the source ranges alone do NOT close the NodePort.** The real fixes are `ClusterIP` (item 5) or a network firewall outside the node. Another option is `allocateLoadBalancerNodePorts: false` on the Service (and removing `spec.ports[0].nodePort`). It only works if ServiceLB does not use the NodePort, and nobody has checked that on this cluster (**Not tested**). First check `sudo kubectl -n databases get svc postgres -o jsonpath='{.spec.externalTrafficPolicy}{"\n"}'`: if it says `Local`, do **not** use this option, because ServiceLB then forwards through the NodePort and the outside port would stop working.
-      **Tools on the node itself** that use `172.18.158.21:5432` probably come from the node's own address. If you need them, add that address to the list too (**Not tested**).
+      **Tools on the node itself** that use `<NODE_IP>:5432` probably come from the node's own address. If you need them, add that address to the list too (**Not tested**).
       **Why not a plain firewall on the node?** Plain `ufw` INPUT rules probably do **not** stop this traffic: ServiceLB uses a host port, and that traffic is rewritten (DNAT) and passes the FORWARD chain, not INPUT. Turning on `ufw` on a k3s node can also break pod and service traffic.
       Do not turn it on here without a tested plan. A network firewall **outside** the node (the company firewall or a switch rule) is also fine, and it needs no change on the node.
       **If the Service is managed by Helm or an operator**, the patch may be reverted at the next sync. Check first: `sudo kubectl -n databases get svc postgres -o jsonpath='{.metadata.labels}{"\n"}{.metadata.annotations}{"\n"}'`. Signs that something else owns it: a label `app.kubernetes.io/managed-by` (for example `Helm`); a Helm annotation (`meta.helm.sh/release-name`); a Flux label (`kustomize.toolkit.fluxcd.io/name` or `helm.toolkit.fluxcd.io/name`; Azure Arc GitOps uses Flux); an Argo CD annotation (`argocd.argoproj.io/tracking-id`). If you see one, change the setting in the chart values, the Git repository or the operator's resource instead, and tell its owner. Flux and Argo CD may revert the patch at their next sync. Helm reverts it only at the next `helm upgrade`. (**Not tested.**)
    3. **Test it from a PC outside the cluster after any change** (the source ranges, a NetworkPolicy, or the Service type). This is not optional, because the in-cluster tests do not prove the outside path:
       ```bash
       # from an allowed PC (its address is in the list):  expect a connection
-      nc -vz 172.18.158.21 5432
+      nc -vz <NODE_IP> 5432
       # from a PC whose address is NOT in the list:        expect a timeout or "refused", never "succeeded"
-      nc -vz -w 5 172.18.158.21 5432
+      nc -vz -w 5 <NODE_IP> 5432
       # the same PC, the NodePort from the PORT(S) column (for example 31234):
       #   expect a connection while only the source ranges are set (they do not cover it); after ClusterIP or an outside firewall: timeout or "refused"
-      nc -vz -w 5 172.18.158.21 <NODEPORT>
+      nc -vz -w 5 <NODE_IP> <NODEPORT>
       ```
-      (On Windows PowerShell: `Test-NetConnection 172.18.158.21 -Port 5432`, `TcpTestSucceeded` must be `True` from the allowed PC and `False` from another. Repeat it with `-Port <NODEPORT>`.)
+      (On Windows PowerShell: `Test-NetConnection <NODE_IP> -Port 5432`, `TcpTestSucceeded` must be `True` from the allowed PC and `False` from another. Repeat it with `-Port <NODEPORT>`.)
       If not: if a PC that is NOT in the list still connects to 5432, the source ranges are not applied: check the patch output above and that no tool reverted it. If the NodePort still connects after `ClusterIP`, run `sudo kubectl -n databases get svc postgres` again: PORT(S) must read `5432/TCP` with no `:3xxxx`; if not, remove the `nodePort` value by hand or ask the platform team. If the NodePort already times out before any change, a firewall outside the node may already block it; write that down, it is fine.
       Also check that the service still works: the migration Job and the API pod reach `postgres.databases.svc.cluster.local:5432` as before (section 12.1, `ready: 200`). (**Not tested.**)
    4. **A NetworkPolicy in `databases`** that allows 5432 only from the namespaces that need it (`configuration-test` and the others you find). It is good for pod-to-pod traffic. **Check** that it works for outside traffic: ServiceLB forwards the traffic on the node
@@ -1553,7 +1553,7 @@ Useful commands: `sudo kubectl -n configuration-test get events --sort-by=.lastT
 The owner has answered the questions in the first list. The second list is what is still open. None blocks reading this guide.
 
 **Decided by the owner (no longer open):**
-- **Host names:** two names, one for the UI (`config-ui.<DOMAIN>`) and one for the API (`config-api.<DOMAIN>`), both to `172.18.158.21`. The real names will come later.
+- **Host names:** two names, one for the UI (`config-ui.<DOMAIN>`) and one for the API (`config-api.<DOMAIN>`), both to `<NODE_IP>`. The real names will come later.
 - **Certificate:** the owner's existing Let's Encrypt certificate (section 9, steps 9.1 to 9.4).
 - **Namespace:** `configuration-test`.
 - **PostgreSQL Service:** stays a LoadBalancer for now. IT will handle it later.
@@ -1561,8 +1561,8 @@ The owner has answered the questions in the first list. The second list is what 
 
 **Still open:**
 
-1. **The real domain (`<DOMAIN>`).** You give it later. What happens then: IT creates the two DNS records to `172.18.158.21`, and you fill the names into the overlay (step 10.1) and Keycloak (section 6). Nothing else is needed from you before that.
+1. **The real domain (`<DOMAIN>`).** You give it later. What happens then: IT creates the two DNS records to `<NODE_IP>`, and you fill the names into the overlay (step 10.1) and Keycloak (section 6). Nothing else is needed from you before that.
 2. **Which Let's Encrypt files do you have?** Needed for: step 9.1. Choices: (a) one wildcard `*.<DOMAIN>` or one certificate with both names (one Secret); (b) one certificate per name (two Secrets). **I recommend (a)**, it is simpler to renew. Check with the `openssl` command in step 9.1. Also tell me who renews it and how (for example `certbot` on which server), so the renewal step 9.4 can name it.
 3. **Make the PostgreSQL volume `Retain`? (before production, with IT).** Today the reclaim policy is `Delete`: deleting the claim deletes the data. **I recommend `Retain` (step 3.4), together with off-node backups.** You will talk to IT later; nothing is done now.
-4. **Close the outside PostgreSQL port (before production, for IT).** Today `postgres` listens on `172.18.158.21:5432` for the whole network. This guide does not change it. **I recommend `ClusterIP` once IT knows who uses the outside address** (step 16, item 1). IT decides.
+4. **Close the outside PostgreSQL port (before production, for IT).** Today `postgres` listens on `<NODE_IP>:5432` for the whole network. This guide does not change it. **I recommend `ClusterIP` once IT knows who uses the outside address** (step 16, item 1). IT decides.
 5. **Where do the off-node backups go?** Choices: another server by `scp`, a backup share, object storage. I recommend whatever your company already uses for backups; tell me which and I will write the exact command. Needed for: step 14.1.
