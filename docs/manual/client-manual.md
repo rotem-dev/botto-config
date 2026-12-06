@@ -82,7 +82,7 @@ The package is not on a public feed. For now you build it from this repository a
    The package id is Botto.Config.Client. The C# namespace and the assembly are still ConfigurationService.Client.
 
 If you pack the same version number again, NuGet keeps using the copy in its cache. Delete the folder
-`%USERPROFILE%\.nuget\packagesotto.config.client` (on Linux and macOS: `~/.nuget/packages/botto.config.client`) first.
+`%USERPROFILE%\.nuget\packages\botto.config.client` (on Linux and macOS: `~/.nuget/packages/botto.config.client`) first.
 
 The package depends only on `Microsoft.Extensions.*` packages. It has no Azure dependency.
 

@@ -205,6 +205,7 @@ Dashboards/alerts are not included yet.
 - [ ] Rotate the client secrets used on the dev realm (consumer pair client, registry-sync client and any other confidential client) and the dev test-user passwords. The shared dev test-user password (admin, editor and shared test users of `configuration-dev`) appeared in a local session log on 2026-12-04; the owner decided to change it when the whole product is finished. **Never reuse a dev secret in production**: production secrets are generated for the production realm and stored only in Key Vault or the approved secret store.
 - [ ] `Authorization__OrganizationClaimsEnabled` stays `"false"` in test and production (`base/configmap.yaml`). It is approved for dev only (ADR-0002, 2026-12-03); enabling it elsewhere needs the AC6 evidence (`docs/keycloak/README.md`) and the owner's confirmation of the role and scope names (Q11).
 - [ ] No test-only password-grant client (`configuration-verify`) in the production realm.
+- [ ] PostgreSQL on the k3s cluster (for IT): close the outside `LoadBalancer` port and set the data volume to `Retain`. See `docs/manual/deploy-kubernetes.md`, section 16 and open questions 3 and 4.
 
 ## Validation status
 Done locally: `docker build` and run as non-root, `docker compose config`, `kubectl kustomize` for all overlays, full compose startup

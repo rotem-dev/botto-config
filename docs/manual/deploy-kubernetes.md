@@ -720,7 +720,7 @@ folder (`/dev/shm`) where that exists, so they never reach the disk; only if the
 Give that right to as few people as possible. k3s can encrypt Secrets on disk (`--secrets-encryption` on the server; **Not tested**, ask the cluster admin).
 
 **To change a password later:** change it in PostgreSQL (`\password <role>`), build the file again, then
-`sudo kubectl -n configuration-test create secret generic configuration-db ... --dry-run=client -o yaml | sudo kubectl -n configuration-test apply -f -` (**Not tested**), then
+`sudo kubectl -n configuration-test create secret generic configuration-db ... --dry-run=client -o yaml | sudo kubectl -n configuration-test replace -f -` (**Not tested**; use `replace`, not `apply`, because `apply` would store a copy of the passwords in a `last-applied-configuration` annotation), then
 `sudo kubectl -n configuration-test rollout restart deploy/configuration-api`. Secrets read as environment variables are only read at pod start.
 
 ---
@@ -774,6 +774,7 @@ openssl x509 -in fullchain.pem -noout -subject -ext subjectAltName -enddate
 openssl x509 -in fullchain.pem -noout -pubkey | openssl sha256
 openssl pkey -in privkey.pem -pubout | openssl sha256
 ```
+(In the certbot folders `/etc/letsencrypt/live/<name>/` the key can be read only by root. There, put `sudo` in front of the `openssl pkey` line; it still prints only the hash.)
 **You should see:** (1) the subject, a list that contains `config-ui.<DOMAIN>` and `config-api.<DOMAIN>` (or `*.<DOMAIN>`), and a `notAfter=` date that is still in the future (Let's Encrypt: 90 days from issue). (2) Two lines `SHA2-256(stdin)= ...` (the text before the hash may differ with your OpenSSL version) with the **same** hash.
 
 **If not:** a name is missing in the list: this certificate does not cover it; get a certificate that does, or use two certificates. The hashes differ: the key does not belong to this certificate (look for the right pair in the Let's Encrypt `live/<name>/` folder). The date has passed: renew first. **Not tested** on the real files.
@@ -789,7 +790,8 @@ sudo -v
 OLD_UMASK=$(umask); umask 077
 TLSDIR=$(mktemp -d /dev/shm/configuration-test-tls.XXXXXX 2>/dev/null || mktemp -d)
 umask "$OLD_UMASK"
-# copy the two files into "$TLSDIR" (scp from your PC, or cp from the Let's Encrypt folder), then:
+# copy the two files into "$TLSDIR": scp from your PC, or from the certbot folder (root-only) with
+#   sudo install -m 600 -o "$USER" /etc/letsencrypt/live/<name>/fullchain.pem /etc/letsencrypt/live/<name>/privkey.pem "$TLSDIR"/
 chmod 600 "$TLSDIR"/fullchain.pem "$TLSDIR"/privkey.pem
 cd "$TLSDIR"
 sudo kubectl -n configuration-test create secret tls <TLS_SECRET_NAME> --cert=fullchain.pem --key=privkey.pem
@@ -814,16 +816,22 @@ Do **not** use `-o yaml` or `describe` on this Secret in a shared screen: `-o ya
 
 Let's Encrypt certificates last **90 days**. Renew the files the way you got them (for example `certbot renew`, or your IT's tool). Then put the new files into the Secret. **Set a calendar reminder about 2 weeks before the expiry date** (the date from step 9.1), so a failed renewal is found while there is time.
 
-**Where:** the node, in a private folder with the new `fullchain.pem` and `privkey.pem` (as in step 9.2). Run the check of step 9.1 on the new files first.
+**Where:** the node. Run the check of step 9.1 on the new files first. The whole block makes a new private folder (step 9.2 removed the old one), updates the Secret and removes the files again:
 
 ```bash
 sudo -v
+OLD_UMASK=$(umask); umask 077
+TLSDIR=$(mktemp -d /dev/shm/configuration-test-tls.XXXXXX 2>/dev/null || mktemp -d)
+umask "$OLD_UMASK"
+# copy the NEW files into "$TLSDIR" exactly as in step 9.2 (scp, or sudo install -m 600 -o "$USER" ...), then:
+chmod 600 "$TLSDIR"/fullchain.pem "$TLSDIR"/privkey.pem
 cd "$TLSDIR"
-sudo kubectl -n configuration-test create secret tls <TLS_SECRET_NAME> --cert=fullchain.pem --key=privkey.pem --dry-run=client -o yaml | sudo kubectl apply -f -
+sudo kubectl -n configuration-test create secret tls <TLS_SECRET_NAME> --cert=fullchain.pem --key=privkey.pem --dry-run=client -o yaml | sudo kubectl replace -f -
+cd ~ && shred -u "${TLSDIR:?}"/privkey.pem; rm -rf "${TLSDIR:?}"; unset TLSDIR
 ```
-(The `-o yaml` goes straight into the pipe and is not shown on the screen. Do not remove the pipe.) Then remove the files as in step 9.2. If you use two Secrets, run it once per Secret.
+(The `-o yaml` goes straight into the pipe and is not shown on the screen. Do not remove the pipe. Use `replace`, not `apply`: `apply` would store a copy of the whole Secret, key included, in an annotation `kubectl.kubernetes.io/last-applied-configuration` that many tools show.) If you use two Secrets, run the `create ... | replace` line once per Secret.
 
-**You should see:** `secret/<TLS_SECRET_NAME> configured`. Traefik picks up the changed Secret by itself, with no restart (**Not tested**). Check the date the front door serves now:
+**You should see:** `secret/<TLS_SECRET_NAME> replaced`. If not: `not found`: the Secret does not exist yet, so create it with step 9.2. Traefik picks up the changed Secret by itself, with no restart (**Not tested**). Check the date the front door serves now:
 
 ```bash
 openssl s_client -connect 172.18.158.21:443 -servername config-ui.<DOMAIN> </dev/null 2>/dev/null | openssl x509 -noout -enddate

@@ -12,7 +12,7 @@ page, the page is named. Web pages change, so check them again before you act.
 ## Contents
 
 1. [The package, the version rules and the changelog](#1-the-package-the-version-rules-and-the-changelog)
-2. [A decision before the first publish: the package name](#2-a-decision-before-the-first-publish-the-package-name)
+2. [The package name](#2-the-package-name)
 3. [Before you publish: a local dry run](#3-before-you-publish-a-local-dry-run)
 4. [Part 1: nuget.org (public)](#4-part-1-nugetorg-public)
 5. [Part 2: GitHub Packages (private company fork)](#5-part-2-github-packages-private-company-fork)
