@@ -1,4 +1,4 @@
-# ConfigurationService.Client
+# Botto.Config.Client
 
 .NET 10 client for Configuration Service. It loads the settings of an application-tenant pair at startup, exposes them through
 `IConfiguration` and `IOptionsMonitor<T>`, and keeps them current while the application runs. Changes normally arrive within five
@@ -17,7 +17,9 @@ dotnet pack src/ConfigurationService.Client -c Release -o local-results/packages
 ```
 
 Add that folder as a package source in your `NuGet.config`, and map the package id to it with `packageSourceMapping`, so that the id
-resolves **only** from your folder. This matters: the id `ConfigurationService.Client` is owned by someone else on nuget.org.
+resolves **only** from your folder. This matters: until you publish, nobody should be able to supply a package with this id from nuget.org.
+
+The package id is `Botto.Config.Client`. The C# namespace and the assembly are still `ConfigurationService.Client`.
 
 ```xml
 <packageSources>
@@ -26,7 +28,7 @@ resolves **only** from your folder. This matters: the id `ConfigurationService.C
   <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
 </packageSources>
 <packageSourceMapping>
-  <packageSource key="local"><package pattern="ConfigurationService.Client" /></packageSource>
+  <packageSource key="local"><package pattern="Botto.Config.Client" /></packageSource>
   <packageSource key="nuget.org"><package pattern="*" /></packageSource>
 </packageSourceMapping>
 ```
@@ -34,7 +36,7 @@ resolves **only** from your folder. This matters: the id `ConfigurationService.C
 Then:
 
 ```
-dotnet add package ConfigurationService.Client --version 0.2.0
+dotnet add package Botto.Config.Client --version 0.2.0
 ```
 
 ## Register one pair

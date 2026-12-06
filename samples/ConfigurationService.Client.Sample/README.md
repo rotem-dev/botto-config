@@ -1,4 +1,4 @@
-# Sample: a worker that uses ConfigurationService.Client
+# Sample: a worker that uses the client package (Botto.Config.Client)
 
 Registers one pair in the host configuration, binds typed options from the section `Sample` (settings `Sample.Greeting` and
 `Sample.MaxItems`), logs key names and the revision on every change, and logs the health of the pair. The only values it writes are

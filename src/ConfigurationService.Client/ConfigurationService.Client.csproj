@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <IsPackable>true</IsPackable>
-    <PackageId>ConfigurationService.Client</PackageId>
+    <PackageId>Botto.Config.Client</PackageId>
     <Version>0.2.0</Version>
     <Description>.NET client for Configuration Service: loads a pair's settings into IConfiguration and keeps them current.</Description>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>

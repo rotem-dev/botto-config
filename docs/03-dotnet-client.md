@@ -12,7 +12,7 @@ Deliver a reusable .NET 10 package. Use the runtime contract from 01-configurati
 
 ## Package design (Accepted 2026-12-04, see docs/decisions/ADR-0004-dotnet-client-package.md)
 
-The owner accepted the design on 2026-12-04. ADR-0004 holds the exact rules, the public API, the implementation order and the verification criteria. Package `ConfigurationService.Client` 0.2.0, net10.0 only (0.1.0 plus client secret reload).
+The owner accepted the design on 2026-12-04. ADR-0004 holds the exact rules, the public API, the implementation order and the verification criteria. Package `Botto.Config.Client` 0.2.0 (renamed from `ConfigurationService.Client` on 2026-12-06; namespace unchanged), net10.0 only (0.1.0 plus client secret reload).
 
 - Accepted 2026-12-04 (ADR-0004, "Amendment 2026-12-04: client secret reload"): a running application picks up a new client secret from a configuration source that reloads (secret file, Kubernetes secret mounted as files, Key Vault provider with a reload interval), without a restart. Environment variables never reload. Other options still need a restart.
 

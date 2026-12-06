@@ -46,25 +46,24 @@ dotnet pack src/ConfigurationService.Client -c Release -p:Version=$version -o ar
 `-p:Version=` overrides the `<Version>` in the csproj. The csproj value (now `0.2.0`) is only the default for local builds. Keep it
 close to the last release. (Verified on 2026-12-06: `dotnet build` and `dotnet pack` with `-p:Version=0.2.1-test.1` made `...0.2.1-test.1.nupkg` and `.snupkg`. Section 3 uses the csproj value.)
 
-## 2. A decision before the first publish: the package name
+## 2. The package name
 
-On 2026-12-06 the name `ConfigurationService.Client` was already taken on nuget.org by another author. It has versions from 0.1.0 to 1.0.2
-and many downloads. nuget.org will refuse to let you add versions to it. The name is also very generic.
+The package id is `Botto.Config.Client`. The owner decided this on 2026-12-06. The id is set in `<PackageId>` in the csproj.
+The C# namespace and the assembly name are **not** changed: they are still `ConfigurationService.Client`. So the code says
+`using ConfigurationService.Client;`, and the install command says `dotnet add package Botto.Config.Client`.
 
-Three free names were found (checked the same day, nothing found on nuget.org):
+**Why not the old name.** On 2026-12-06 the name `ConfigurationService.Client` was already taken on nuget.org by another author. It has
+versions from 0.1.0 to 1.0.2 and many downloads. nuget.org will refuse to let you add versions to it, and a consumer could restore
+their package by mistake. The name is also very generic. On the same day `Botto.Config.Client` was free (nuget.org returned "not
+found" for it and the search found nothing). Check again just before the first publish.
 
-| Name | Note |
-|---|---|
-| `Botto.ConfigurationService.Client` | Keeps the old name, adds the product prefix. Recommended. |
-| `Botto.Config.Client` | Shorter. Matches the repository name `botto-config`. |
-| `BottoConfig.Client` | One word prefix. |
+The release workflow stops a nuget.org release if the id is ever set back to `ConfigurationService.Client` (any letter case).
 
-Nothing was renamed. The owner decides. If you rename, change `<PackageId>` in the csproj, and also look at `README.md` and the
-[client manual](client-manual.md), section 2, which show `dotnet add package ConfigurationService.Client`. The code namespace need not change.
-Also, nuget.org lets you reserve an ID prefix (for example `Botto.`) so that nobody else can use it. Ask for it after the first publish
-(see nuget.org "ID prefix reservation").
+**Optional: reserve the prefix.** nuget.org lets you reserve an ID prefix (for example `Botto.`) so that nobody else can use it. Ask
+for it after the first publish (see nuget.org "ID prefix reservation"). It is still a good idea, but it is not required.
 
-The rest of this guide says `<PACKAGE_ID>`. Today the csproj value is `ConfigurationService.Client`.
+**A company fork** may choose its own id. Where this guide says `<PACKAGE_ID>`, a fork uses its own id. The official id is
+`Botto.Config.Client`.
 
 ## 3. Before you publish: a local dry run
 
@@ -107,7 +106,7 @@ PowerShell. `<SCRATCH>` is any empty folder outside the repository.
      </packageSources>
      <packageSourceMapping>
        <packageSource key="local">
-         <package pattern="<PACKAGE_ID>" />
+         <package pattern="Botto.Config.Client" />
        </packageSource>
        <packageSource key="nuget.org">
          <package pattern="*" />
@@ -116,12 +115,12 @@ PowerShell. `<SCRATCH>` is any empty folder outside the repository.
    </configuration>
    ```
 
-   `<clear />` removes every other source. The `packageSourceMapping` block is **not optional**. It makes the id `<PACKAGE_ID>` come
-   **only** from the local folder, and everything else from nuget.org. This matters because the id `ConfigurationService.Client` is
-   owned by someone else on nuget.org (section 2). Without the mapping, NuGet may restore their package instead of yours. Then:
+   `<clear />` removes every other source. The `packageSourceMapping` block is **not optional**. It makes the id `Botto.Config.Client` come
+   **only** from the local folder, and everything else from nuget.org. This matters because, before you publish, someone else could
+   upload a package with the same id to nuget.org. Without the mapping, NuGet may restore theirs instead of yours. (A fork with its own id writes that id here.) Then:
 
    ```powershell
-   dotnet add package <PACKAGE_ID> --version 0.2.0
+   dotnet add package Botto.Config.Client --version 0.2.0
    dotnet add package Microsoft.Extensions.Hosting --version 10.0.0
    ```
 
@@ -154,13 +153,13 @@ Do this part first. It is the public home of the package.
 
 1. **Create an account.** Go to https://www.nuget.org and choose "Sign in". Use a Microsoft account. Pick a profile name (this is public).
    Turn on two-factor sign-in in the account settings. If you want a company to own the package, create or join an organization there first.
-2. **Decide the package name** (section 2). Do not publish before you decide. A name cannot be moved or removed later.
+2. **Check the package name** (section 2): it is `Botto.Config.Client`. Check again that it is still free. A name cannot be moved or removed later.
 3. **Choose how the workflow proves who it is.** There are two ways. Choose one.
 
    **Way A: an API key stored as a secret.** An **API key** is a long password that allows uploads.
    - On nuget.org, open your name, then "API Keys", then "Create".
    - Key name: for example `botto-config-github`. Select scopes: "Push new packages and package versions".
-   - Glob pattern: your package name (for example `Botto.ConfigurationService.Client`). Do not use `*`. The key then works for this package only.
+   - Glob pattern: your package name (for example `Botto.Config.Client`). Do not use `*`. The key then works for this package only.
    - Set an expiry (for example 365 days). Put the renewal date in your calendar. Create the key and copy it at once. nuget.org shows it only one time.
    - (A key for a package that does not exist yet needs the scope to push new packages and a matching glob. This is how the first publish works.)
    - On GitHub open the repository, then Settings, Environments, `nuget`, "Add environment secret". Name `NUGET_API_KEY`. Paste the key.
@@ -203,7 +202,7 @@ Do this part first. It is the public home of the package.
 8. **Consumers install it:**
 
    ```powershell
-   dotnet add package <PACKAGE_ID>
+   dotnet add package Botto.Config.Client
    ```
 
    For a pre-release add `--prerelease`.
@@ -368,9 +367,9 @@ copy** that was not made with the Fork button works as it is. If a company reall
 **What you must do (one time)**
 
 1. Create the nuget.org account and turn on two-factor sign-in (section 4, step 1).
-2. Decide the package id (section 2) and change `<PackageId>` in the csproj, before the first tag. **Hard check (nuget.org only; the workflow skips it for other feeds):** do not push the first
-   tag while `<PackageId>` is still `ConfigurationService.Client` (in any letter case; the workflow stops the release in that case). That id belongs to someone else on nuget.org, so the push would fail
-   (or a consumer could restore the wrong package).
+2. The package id is `Botto.Config.Client` (section 2; decided, and already set in the csproj). **Hard check (nuget.org only; the workflow skips it for other feeds):** the workflow stops the release if `<PackageId>` is
+   `ConfigurationService.Client` (in any letter case). That old id belongs to someone else on nuget.org, so the push would fail
+   (or a consumer could restore the wrong package). Do not set it back.
 3. Create the nuget.org API key for that id (section 4, Way A).
 4. On GitHub add the environment secret `NUGET_API_KEY` in the environment `nuget` (step 5; not a repository secret).
 5. Create the environments `nuget` and `images` (Settings, Environments). For each one add a required reviewer and the deployment

@@ -5,7 +5,7 @@ For: .NET developers who want an application to read its settings from Configura
 Other manuals: [start page](README.md) | [service manual](service-manual.md) | [Keycloak guide](keycloak-guide.md) |
 [admin UI manual](admin-ui-manual.md)
 
-The package is called `ConfigurationService.Client`, version 0.2.0, for `net10.0`. It loads the settings of one application-tenant
+The package is called `Botto.Config.Client`, version 0.2.0, for `net10.0`. It loads the settings of one application-tenant
 pair when your application starts, puts them into the normal .NET `IConfiguration`, and keeps them current while the application
 runs. A change that someone saves normally reaches the application within about 5 seconds. In the local test it took about 3 seconds.
 
@@ -58,7 +58,7 @@ The package is not on a public feed. For now you build it from this repository a
    dotnet pack src/ConfigurationService.Client -c Release -o local-results/packages
    ```
 
-   This creates `local-results/packages/ConfigurationService.Client.0.2.0.nupkg`. The version comes from the `Version` line in
+   This creates `local-results/packages/Botto.Config.Client.0.2.0.nupkg`. The version comes from the `Version` line in
    `src/ConfigurationService.Client/ConfigurationService.Client.csproj`. There is no separate pack script. `local-results/` is
    ignored by git.
 
@@ -76,11 +76,13 @@ The package is not on a public feed. For now you build it from this repository a
 3. Add the package to your application:
 
    ```
-   dotnet add package ConfigurationService.Client --version 0.2.0
+   dotnet add package Botto.Config.Client --version 0.2.0
    ```
 
+   The package id is Botto.Config.Client. The C# namespace and the assembly are still ConfigurationService.Client.
+
 If you pack the same version number again, NuGet keeps using the copy in its cache. Delete the folder
-`%USERPROFILE%\.nuget\packages\configurationservice.client` (on Linux and macOS: `~/.nuget/packages/configurationservice.client`) first.
+`%USERPROFILE%\.nuget\packagesotto.config.client` (on Linux and macOS: `~/.nuget/packages/botto.config.client`) first.
 
 The package depends only on `Microsoft.Extensions.*` packages. It has no Azure dependency.
 
@@ -747,7 +749,7 @@ This example is documentation only. It is not part of the package or its tests, 
 On 2026-12-06, from this repository:
 
 - The package was packed with `dotnet pack src/ConfigurationService.Client -c Release` (the output went to a scratch folder instead of
-  `local-results/packages`; the result is the same file, `ConfigurationService.Client.0.2.0.nupkg`).
+  `local-results/packages`; the result is the same file, now named `Botto.Config.Client.0.2.0.nupkg`).
 - A scratch project that uses the package from that local folder (as in [section 2](#2-install)) was built. Its code is the example of
   section 6 (one pair, typed options, `OnChange`, health endpoint, a JSON secret file and a KeyPerFile source), and a second project
   with the code of section 4 (named pairs, keyed `IConfiguration`, `IConfigurationServicePairs`). Both built with 0 errors.

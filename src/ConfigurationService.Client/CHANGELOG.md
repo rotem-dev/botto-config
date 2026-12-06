@@ -1,10 +1,14 @@
 # Changelog
 
-All notable changes to the `ConfigurationService.Client` package are listed here.
+All notable changes to the `Botto.Config.Client` package (C# namespace and assembly: `ConfigurationService.Client`) are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/).
 While the major version is 0, a minor version (0.x.0) may contain breaking changes.
 
 ## [Unreleased]
+
+### Changed
+
+- Package id changed to `Botto.Config.Client`; namespace unchanged (`ConfigurationService.Client`). The old id belongs to someone else on nuget.org.
 
 ### Added
 

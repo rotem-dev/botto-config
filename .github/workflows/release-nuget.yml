@@ -69,7 +69,7 @@ jobs:
             ""|nugetorg|github|azure) ;;
             *) echo "PACKAGE_FEED must be empty, nugetorg, github or azure." >&2; exit 1 ;;
           esac
-      - name: The package id must not be the one owned by someone else (nuget.org only)
+      - name: The package id must not go back to the old id owned by someone else (nuget.org only)
         if: github.event_name == 'push'
         env:
           FEED: ${{ vars.PACKAGE_FEED }}
@@ -85,7 +85,7 @@ jobs:
             exit 1
           fi
           if [ "${id,,}" = "configurationservice.client" ]; then
-            echo "The package id is still ConfigurationService.Client. That id is owned by someone else on nuget.org. Rename it in the csproj first (docs/manual/publishing-nuget.md, section 2)." >&2
+            echo "The package id is ConfigurationService.Client. That old id is owned by someone else on nuget.org. The id must be Botto.Config.Client. Fix it in the csproj (docs/manual/publishing-nuget.md, section 2)." >&2
             exit 1
           fi
           echo "Package id: ${id}"
