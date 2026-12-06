@@ -1,24 +1,28 @@
 name: CI
 
+# Runs on every pull request and on every push to main. Nothing is published here.
 on:
   pull_request:
   push:
-    branches: [main, "feature/**"]
+    branches: [main]
 
 permissions:
   contents: read
 
+# A new push to the same pull request cancels the older run. Runs on main are never cancelled.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-test:
     runs-on: ubuntu-latest   # Docker is preinstalled: required by Testcontainers (postgres:16)
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
       - run: dotnet restore
@@ -29,17 +33,51 @@ jobs:
           if grep -Eq '^\s*>.*\b(High|Critical)\b' vuln.txt; then echo "High/critical vulnerable package found"; exit 1; fi
       - name: Test (unit + PostgreSQL integration via Testcontainers)
         run: dotnet test --no-build -c Release --logger "trx;LogFileName=results.trx" --results-directory TestResults
-      - uses: actions/upload-artifact@v4
+      - name: Pack the client package (version comes from the csproj; the release workflow sets it from the tag)
+        run: dotnet pack src/ConfigurationService.Client -c Release --no-build -o artifacts/packages
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: test-results
           path: TestResults/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: client-package
+          path: artifacts/packages/*
+          if-no-files-found: error
+          retention-days: 14
+
+  admin-ui:
+    # Lint, type check, unit tests and build. The browser (Playwright) suites are NOT run here:
+    # e2e:mock, e2e:prod and e2e:local need browsers and, for e2e:prod and e2e:local, a running stack.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web/admin-ui
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/admin-ui/.nvmrc
+          cache: npm
+          cache-dependency-path: web/admin-ui/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
 
   openapi:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Validate OpenAPI file
         run: |
           test -s openapi/v1.yaml
@@ -52,26 +90,40 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Render kustomize overlays
         run: |
           for env in dev test prod; do
             kubectl kustomize deploy/k8s/overlays/$env > /dev/null
           done
 
-  image:
+  images:
+    # Build both images to check that they build. Nothing is pushed (push: false, no registry login).
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    needs: [build-test]
+    timeout-minutes: 25
+    needs: [build-test, admin-ui]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: api
+            file: Dockerfile
+          - name: admin-ui
+            file: web/admin-ui/Dockerfile
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build image (not pushed)
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
+          file: ${{ matrix.file }}
           push: false
           load: false
-          tags: configuration-api:ci-${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: botto-config-${{ matrix.name }}:ci
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}

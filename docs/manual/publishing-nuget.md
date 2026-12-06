@@ -18,6 +18,7 @@ page, the page is named. Web pages change, so check them again before you act.
 5. [Part 2: GitHub Packages (private company fork)](#5-part-2-github-packages-private-company-fork)
 6. [Part 3: Azure DevOps Artifacts](#6-part-3-azure-devops-artifacts)
 7. [Part 4: comparison and the fork checklist](#7-part-4-comparison-and-the-fork-checklist)
+8. [The release workflow: settings and what you must do on GitHub](#8-the-release-workflow-settings-and-what-you-must-do-on-github)
 
 ## 1. The package, the version rules and the changelog
 
@@ -33,7 +34,7 @@ page, the page is named. Web pages change, so check them again before you act.
 - `1.0.0` means "the public API is stable". After that, breaking changes need a new major number.
 - A **pre-release** has a dash, for example `0.3.0-rc.1`. NuGet shows it only to people who ask for pre-releases.
 - A version is final. nuget.org never lets you upload the same version twice, and you cannot delete a version (see section 4, step 8).
-- The **git tag** drives the version. The tag `v0.3.0` means package version `0.3.0`. The release workflow (added in the CI step) takes the
+- The **git tag** drives the version. The tag `v0.3.0` means package version `0.3.0`. The release workflow (`.github/workflows/release-nuget.yml`, name "Release NuGet") takes the
   tag, removes the `v`, and gives it to the build:
 
 ```powershell
@@ -43,7 +44,7 @@ dotnet pack src/ConfigurationService.Client -c Release -p:Version=$version -o ar
 ```
 
 `-p:Version=` overrides the `<Version>` in the csproj. The csproj value (now `0.2.0`) is only the default for local builds. Keep it
-close to the last release. (Not tested: the override with `-p:Version=` was not run. It is standard MSBuild. Section 3 uses the csproj value.)
+close to the last release. (Verified on 2026-12-06: `dotnet build` and `dotnet pack` with `-p:Version=0.2.1-test.1` made `...0.2.1-test.1.nupkg` and `.snupkg`. Section 3 uses the csproj value.)
 
 ## 2. A decision before the first publish: the package name
 
@@ -147,11 +148,12 @@ Do this part first. It is the public home of the package.
    https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing (read on 2026-12-06). In short:
    - On nuget.org open your name, then "Trusted Publishing", and add a policy: repository owner (`rotem-dev`), repository (`botto-config`),
      workflow file name only (`release-nuget.yml`), and optionally a GitHub "environment" name. Choose the scopes and the package glob.
-   - In the workflow, the job needs `permissions: id-token: write`, and a step `uses: NuGet/login@v1` with your nuget.org profile name
-     (not your email). That step gives the temporary key, which `dotnet nuget push` then uses.
+   - In the workflow, the job `publish-nugetorg` needs `permissions: id-token: write`, and a step `uses: NuGet/login` with your nuget.org
+     profile name (not your email). That step gives the temporary key, which `dotnet nuget push` then uses. The exact lines are in a
+     comment inside `.github/workflows/release-nuget.yml`, in the job `publish-nugetorg`. Put the profile name in a variable `NUGET_USER`.
    - A policy for a private repository is active for only 7 days until one publish succeeds. A public repository does not have this limit.
    - Recommended once it works, because there is no secret to leak or renew. Not tested: it was not set up.
-     The workflow in the CI step will use `NUGET_API_KEY` first (Way A) unless you decide otherwise.
+     The workflow uses `NUGET_API_KEY` (Way A) until you switch it.
 
 ### How a release works
 
@@ -163,11 +165,13 @@ Do this part first. It is the public home of the package.
    git push origin v0.3.0
    ```
 
-   (Do this only when you are ready. A pushed tag starts the release.) You should see the "Release" workflow start in the GitHub
+   (Do this only when you are ready. A pushed tag starts the release.) You should see the "Release NuGet" workflow start in the GitHub
    "Actions" tab. If it does not start, check that the workflow file exists on `main` and that the tag starts with `v`.
-6. **What the workflow does** (written in the CI step, file `.github/workflows/release-nuget.yml`, "added in the CI step"; it does not exist yet):
-   it builds, runs the tests, runs `dotnet pack -p:Version=<tag without v>`, and runs `dotnet nuget push` for the `.nupkg` (the `.snupkg`
-   goes with it) to `https://api.nuget.org/v3/index.json` with the key.
+6. **What the workflow does** (file `.github/workflows/release-nuget.yml`; Not tested on GitHub, see section 8):
+   it checks that the tag is a valid version and that the tagged commit is on `main`, builds, runs the tests, runs
+   `dotnet pack -p:Version=<tag without v>`, and runs `dotnet nuget push --skip-duplicate` for the `.nupkg` (the `.snupkg`
+   goes with it) to `https://api.nuget.org/v3/index.json` with the key from the secret `NUGET_API_KEY`. The publish job runs in the
+   GitHub environment `nuget`.
 7. **Wait for validation.** After the push, nuget.org checks the package (virus scan, signing, metadata). This takes from a few minutes to
    about an hour. You get an e-mail. The package page may say "Validating". Then the package is indexed, so search finds it. Search can lag
    behind by up to about an hour after that. If it fails, the e-mail says why. Fix the problem and publish a new, higher version.
@@ -199,12 +203,10 @@ company. Facts below are from https://docs.github.com/en/packages/working-with-a
 2. **Link the package to the repository.** The csproj `RepositoryUrl` must be the address of the company repository, for example
    `https://github.com/<OWNER>/<REPO>`. GitHub then connects the package to the repository and uses the repository's permissions. The owner
    in the URL must match `<OWNER>` of the feed. New packages are private by default.
-3. **Publish from GitHub Actions.** The workflow can use the built-in `GITHUB_TOKEN`. It needs `permissions: packages: write` and
-   `contents: read`. No stored secret is needed. The push command is:
-
-   ```
-   dotnet nuget push artifacts/*.nupkg --api-key ${{ secrets.GITHUB_TOKEN }} --source https://nuget.pkg.github.com/<OWNER>/index.json
-   ```
+3. **Publish from GitHub Actions.** Set the repository variable `PACKAGE_FEED` to `github`. The job `publish-github` in
+   `release-nuget.yml` then uses the built-in `GITHUB_TOKEN`. Only this job has `permissions: packages: write` (and `contents: read`).
+   No stored secret is needed. The job pushes only the `.nupkg` (`--no-symbols`) to `https://nuget.pkg.github.com/<OWNER>/index.json`,
+   where `<OWNER>` is the repository owner in lower case.
 
 4. **Symbols.** The GitHub page does not mention `.snupkg` files. Treat symbol packages as not supported there. Check the current docs. Push
    only the `.nupkg` (the `.snupkg` is then not used). The package still works. People just cannot download debug symbols from the feed.
@@ -260,8 +262,9 @@ service. Check the current Microsoft pages (search "Azure Artifacts NuGet") befo
 
    (Azure Artifacts ignores the key value. The word is a required placeholder.)
 5. **Publish from GitHub Actions.** Create a personal access token in Azure DevOps (User settings, "Personal access tokens") with the scope
-   **Packaging: Read & write**. Set an expiry. Store it as a GitHub secret, for example `AZDO_PAT`. In the workflow add the feed as a source with
-   `dotnet nuget add source` using the secret as the password, then push. Never print the token.
+   **Packaging: Read & write**. Set an expiry. Store it as the GitHub secret `AZURE_ARTIFACTS_PAT`, and put the feed address (the `index.json` address from step 2) in the
+   repository variable `AZURE_ARTIFACTS_FEED_URL`. Set `PACKAGE_FEED` to `azure`. The job `publish-azure` in `release-nuget.yml` adds the
+   feed as a source with `dotnet nuget add source` and pushes the `.nupkg`. The token goes through an environment variable and is never printed.
 6. **Consumers.**
    - Best: install the **Azure Artifacts Credential Provider** (a small helper). It asks you to sign in once in a browser. No token is stored.
    - Or: a `nuget.config` that reads a token from an environment variable (same shape as in Part 2, with the Azure feed address, any user name, and `%AZDO_PAT%` with scope **Packaging: Read**). Never commit the token.
@@ -293,8 +296,56 @@ service. Check the current Microsoft pages (search "Azure Artifacts NuGet") befo
    mixed up with the public one. If the same id exists on both feeds, a build can pick the wrong one. In the consumer `nuget.config`, use
    **package source mapping** (`<packageSourceMapping>`) so that each id comes from one named feed only.
 4. Keep the license text (MIT requires the notice to stay with the code). Keep `PackageLicenseExpression`.
-5. Replace the release workflow: the feed address, the sign-in method, no `NUGET_API_KEY`. Remove nuget.org steps.
+5. Set the variable `PACKAGE_FEED` to `github` or `azure` (and the matching settings in section 8) so that the workflow does not use nuget.org. Do not set `NUGET_API_KEY` in the company copy.
 6. Remove or keep `.snupkg` according to the feed (see the table).
 7. Check that the tag rule still gives the version (`v1.2.3` gives `1.2.3`). Keep the changelog for the company copy.
 8. Create tokens with the least scope and an expiry. Write the renewal dates down. Store them only as secrets.
 9. Test: pack locally (section 3), push a pre-release such as `0.0.1-test.1` to the company feed, and install it from a clean project.
+
+## 8. The release workflow: settings and what you must do on GitHub
+
+Files: `.github/workflows/ci.yml` (name "CI"), `.github/workflows/release-nuget.yml` (name "Release NuGet") and
+`.github/workflows/release-images.yml` (name "Release images", see `deploy/README.md`). Nothing in the workflows contains a secret. The package id
+is not written in the workflows. It comes from `<PackageId>` in the csproj.
+
+**What each workflow does**
+
+| Workflow | Starts when | Result |
+|---|---|---|
+| CI | a pull request, or a push to `main` | build, tests, a packed client package as a downloadable artifact, admin UI checks, image builds. Nothing is published. |
+| Release NuGet | a tag like `v0.3.0` is pushed | pack and publish to the chosen feed |
+| Release NuGet | you run it by hand ("Run workflow") | pack only (a dry run). The package is a downloadable artifact. Nothing is published. |
+
+**Settings** (GitHub: Settings, Secrets and variables, Actions). Set them as repository secrets and variables.
+
+| Name | Kind | Needed for | Value |
+|---|---|---|---|
+| `PACKAGE_FEED` | variable | all | `nugetorg` (the default when not set), `github` or `azure` |
+| `NUGET_API_KEY` | secret | `nugetorg` | the nuget.org API key (section 4) |
+| `AZURE_ARTIFACTS_FEED_URL` | variable | `azure` | the feed `index.json` address (section 6) |
+| `AZURE_ARTIFACTS_PAT` | secret | `azure` | Azure DevOps token, scope Packaging read and write |
+| (none) | | `github` | uses the built-in `GITHUB_TOKEN` |
+
+The publish jobs run in the environment `nuget`. GitHub creates an environment with that name by itself the first time. You can
+also create it (Settings, Environments) and add a required reviewer. Then every publish waits for your approval. A fork never publishes
+(the jobs check that the repository is not a fork).
+
+**What you must do (one time)**
+
+1. Create the nuget.org account and turn on two-factor sign-in (section 4, step 1).
+2. Decide the package id (section 2) and change `<PackageId>` in the csproj, before the first tag.
+3. Create the nuget.org API key for that id (section 4, Way A).
+4. On GitHub add the secret `NUGET_API_KEY`.
+5. Optional: create the environment `nuget` with a required reviewer.
+6. Optional: set the variable `PACKAGE_FEED` (only needed for `github` or `azure`).
+7. Make sure the credential you use to push has the `workflow` scope. GitHub refuses a push that adds or changes files in
+   `.github/workflows` without it. For a classic personal access token, tick `workflow`. A fine-grained token needs the
+   "Workflows" permission with write access. (Not tested.)
+8. To release: update `CHANGELOG.md`, merge to `main`, wait for CI, then `git tag v0.3.0` and `git push origin v0.3.0`.
+9. First try the dry run: Actions tab, "Release NuGet", "Run workflow". Download the artifact `client-package` and look inside.
+
+**Not tested.** The workflows were checked by parsing the YAML and by running the same commands on a developer machine (restore,
+build, tests, pack with `-p:Version`, the admin UI `npm` scripts, and both Docker builds). They have never run on GitHub. These parts
+are Not tested: the triggers, the concurrency rule, the artifacts, the cache, the environment, the fork guard, the push to
+nuget.org, GitHub Packages and Azure Artifacts, Trusted Publishing, and the action versions (they are pinned by commit, see the
+comments in the workflow files).

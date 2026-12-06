@@ -78,10 +78,28 @@ Placeholders can be overridden through a git-ignored `.env`. Keycloak is not inc
 (`<url>/realms/<realm>`); the API and the admin UI both get this one value.
 
 ## CI (`.github/workflows/ci.yml`)
-Jobs: restore/build/test (plus `dotnet list package --vulnerable --include-transitive`, failing on High/Critical) (ubuntu runner has Docker, needed for Testcontainers `postgres:16`); OpenAPI lint of
-`openapi/v1.yaml` and example JSON check; `kubectl kustomize` render of all overlays; Docker image build. Nothing is published.
-GitHub Actions are referenced by version tag (v4/v5/v6), not commit SHA: SHAs could not be verified offline; pin them before production use. Redocly CLI is pinned to 1.34.24.
-Registry push and deploy are deliberately absent until a registry convention exists.
+Runs on every pull request and on every push to `main`. A newer push to the same pull request cancels the older run. Jobs: restore/build/test (plus `dotnet list package --vulnerable --include-transitive`, failing on High/Critical) (ubuntu runner has Docker, needed for Testcontainers `postgres:16`), then pack of the client package as an artifact; `admin-ui` (`npm ci`, lint, typecheck, unit tests, build; the browser Playwright suites are not run in CI); OpenAPI lint of
+`openapi/v1.yaml` and example JSON check; `kubectl kustomize` render of all overlays; Docker build of both images (api and admin UI). Nothing is published by CI.
+Actions are pinned by full commit SHA (checked with `git ls-remote`, the tag is in a comment on each line). Redocly CLI is pinned to 1.34.24.
+
+## Container images (GHCR)
+`.github/workflows/release-images.yml` ("Release images") starts when a tag like `v0.3.0` is pushed. It builds and pushes:
+- `ghcr.io/<owner>/botto-config-api`
+- `ghcr.io/<owner>/botto-config-admin-ui`
+
+Each image gets two tags: the version (`0.3.0`) and `sha-<12 characters of the commit>`. There is no `latest` tag. Forks never push. The job has only
+`contents: read` and `packages: write`.
+
+The registry comes from the repository variable `IMAGE_REGISTRY` (default `ghcr.io`). For a registry other than GHCR also set the variable
+`IMAGE_REGISTRY_USERNAME` and the secret `IMAGE_REGISTRY_PASSWORD`. The registry decision is still open.
+
+What the owner must do on GitHub:
+1. Push a version tag (only when you are ready). Check the "Release images" run in the Actions tab.
+2. The first push creates the two packages as private. Open each package (your profile, Packages), then Package settings, "Change visibility", Public.
+   Do this only if you want anyone to pull them.
+3. Use the `sha-` tag, or better the digest, in the Kubernetes overlays (`deploy/k8s/overlays/*`) in place of the placeholder tag.
+
+Not tested: the workflow has not run on GitHub (no push, no login, no registry). The two Docker builds were run locally and not pushed.
 
 ## Kubernetes layout
 `deploy/k8s/base` (Deployment with 2 replicas, rolling update with zero unavailable, PDB, Service, Ingress, migration Job,
@@ -165,8 +183,7 @@ Dashboards/alerts are not included yet.
   small resources), Service, ConfigMap with the `UI_*` values per environment, Ingress path `/` on the API host (`/v1` keeps going
   straight to the API), HSTS at the ingress, NetworkPolicy. Set `UI_API_UPSTREAM` to the full service name (nginx does not use DNS
   search domains), although behind this ingress the proxy is not used.
-- CI: a UI job (lint, type check, tests, `check:api`, `check:examples`, mock browser tests) and the UI image build; pin base images
-  and actions; registry push once a registry convention exists.
+- CI: add `check:api`, `check:examples` and the mock browser tests (`e2e:mock`) to the UI job.
 - Keycloak redirect URI, web origin and post-logout URI of `configuration-admin-ui` per environment.
 
 ## Before production (open items)
@@ -179,4 +196,4 @@ Done locally: `docker build` and run as non-root, `docker compose config`, `kube
 (`/health/ready` 200 on 9090 and 404 on 8080, api healthcheck healthy). Admin UI image: runs read-only and non-root in compose; headers,
 `/v1/admin/` pass-through, 404 for other `/v1` paths, nginx-made error headers and the sign-in redirect checked; screens checked for policy violations in a headless browser with sign-in and API
 answers faked in the browser. Real sign-in is not yet tested.
-Not done: cluster apply (no authorized cluster), `kubeconform`/yamllint (not installed), CI run on GitHub.
+Not done: cluster apply (no authorized cluster), `kubeconform`/yamllint (not installed), CI and release runs on GitHub (the workflow YAML was parsed, and the same build, test, pack, npm and Docker commands were run locally).
