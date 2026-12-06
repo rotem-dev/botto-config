@@ -16,7 +16,22 @@ The package is distributed as a local package file for now.
 dotnet pack src/ConfigurationService.Client -c Release -o local-results/packages
 ```
 
-Add that folder as a package source in your `NuGet.config`, then:
+Add that folder as a package source in your `NuGet.config`, and map the package id to it with `packageSourceMapping`, so that the id
+resolves **only** from your folder. This matters: the id `ConfigurationService.Client` is owned by someone else on nuget.org.
+
+```xml
+<packageSources>
+  <clear />
+  <add key="local" value="local-results/packages" />
+  <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+</packageSources>
+<packageSourceMapping>
+  <packageSource key="local"><package pattern="ConfigurationService.Client" /></packageSource>
+  <packageSource key="nuget.org"><package pattern="*" /></packageSource>
+</packageSourceMapping>
+```
+
+Then:
 
 ```
 dotnet add package ConfigurationService.Client --version 0.2.0

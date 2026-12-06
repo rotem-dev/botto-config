@@ -3,7 +3,7 @@
 Images, local compose, CI and Kubernetes (kustomize) for the Configuration API and the admin UI image. Nothing here contains real secrets:
 every credential is a dev-only placeholder or a Key Vault reference.
 
-## Assumptions to confirm with the backend (not yet in the code)
+## Entry points, health and config keys used by the manifests (confirmed in the code)
 | Area | Assumed | Used in |
 |---|---|---|
 | Job entry points | `dotnet ConfigurationService.Api.dll --job migrate`, `--job retention`, `--job registry-sync` and `--job rotate-epoch` (same image; confirmed in JobRunner.cs) | migration Job, CronJob, compose `migrate` |
@@ -12,7 +12,7 @@ every credential is a dev-only placeholder or a Key Vault reference.
 | Config keys | `ConnectionStrings__Configuration` (api role), `ConnectionStrings__Retention`, `ConnectionStrings__Migrations`, `Authentication__Authority`, `Authentication__Audience`, `Notifications__PollIntervalMs`, `Authorization__OrganizationClaimsEnabled` | ConfigMap, ExternalSecret |
 | Graceful shutdown | API drains SSE within the 60 s grace period (10 s preStop sleep) | Deployment |
 
-Rename in `deploy/k8s/base` if the backend picks different names.
+The config keys are bound in `src/ConfigurationService.Api/Auth/AuthOptions.cs`, `Runtime/Dispatcher.cs` and `Jobs/KeycloakRegistrySource.cs`. Rename in `deploy/k8s/base` if the backend changes them.
 
 ## Image
 `docker build -t configuration-api:local .` (context = repo root). Multi-stage, Linux, runs as UID 1654 (non-root),
@@ -87,13 +87,19 @@ Actions are pinned by full commit SHA (checked with `git ls-remote`, the tag is 
 - `ghcr.io/<owner>/botto-config-api`
 - `ghcr.io/<owner>/botto-config-admin-ui`
 
-Each image gets two tags: the version (`0.3.0`) and `sha-<12 characters of the commit>`. There is no `latest` tag. Forks never push. The job has only
-`contents: read` and `packages: write`.
+Each image gets two tags: the version (`0.3.0`) and `sha-<12 characters of the commit>`. There is no `latest` tag. The run has three gates: the tagged commit must be on `main`, the build and tests must pass (job `test`), and the push job runs in the GitHub environment `images`. The push job has only
+`contents: read` and `packages: write`. Release images are built without the GitHub Actions build cache.
 
-The registry comes from the repository variable `IMAGE_REGISTRY` (default `ghcr.io`). For a registry other than GHCR also set the variable
-`IMAGE_REGISTRY_USERNAME` and the secret `IMAGE_REGISTRY_PASSWORD`. The registry decision is still open.
+The registry comes from the repository variable `IMAGE_REGISTRY` (default `ghcr.io`). For ghcr.io the built-in `GITHUB_TOKEN` is used. For any other registry you **must** set the variable
+`IMAGE_REGISTRY_USERNAME` and the secret `IMAGE_REGISTRY_PASSWORD`; the run fails with a clear message if either is empty, and `GITHUB_TOKEN` is never sent to another registry. The registry decision is still open.
 
-What the owner must do on GitHub:
+**Forks.** A private copy that was not made with the GitHub Fork button works as it is. A real GitHub fork skips both release workflows unless you set the repository variable `ALLOW_FORK_RELEASE` to `true`.
+
+What the owner must do on GitHub (one time, **required** before the first tag):
+- Create the environment `images` (Settings, Environments): add a required reviewer, and under deployment branches and tags choose "Selected branches and tags" with the tag rule `v*`. Do the same for the environment `nuget` (see `docs/manual/publishing-nuget.md`, section 8).
+- Add a tag ruleset (Settings, Rules) that limits who may create `v*` tags, and branch protection on `main`.
+
+Then:
 1. Push a version tag (only when you are ready). Check the "Release images" run in the Actions tab.
 2. The first push creates the two packages as private. Open each package (your profile, Packages), then Package settings, "Change visibility", Public.
    Do this only if you want anyone to pull them.
@@ -107,7 +113,7 @@ Step-by-step guide for the on-premise test cluster (k3s): [docs/manual/deploy-ku
 `deploy/k8s/base` (Deployment with 2 replicas, rolling update with zero unavailable, PDB, Service, Ingress, migration Job,
 retention CronJob, ExternalSecret placeholder) and `deploy/k8s/overlays/{dev,test,prod}` (namespace, image
 registry/tag, Keycloak authority/audience, `Notifications__PollIntervalMs`, host, replicas: 2/2/3).
-`deploy/k8s/components/admin-ui` holds the admin UI (Deployment, Service, Ingress, and a NetworkPolicy rule for UI to API traffic); only `overlays/test` uses it so far. Render: `kubectl kustomize deploy/k8s/overlays/prod`. Replace every `example.invalid`, `REPLACE_*` and the image tag.
+`deploy/k8s/components/admin-ui` holds the admin UI (own ServiceAccount, Deployment, Service, Ingress, and a NetworkPolicy rule for UI to API traffic); only `overlays/test` uses it so far. Render: `kubectl kustomize deploy/k8s/overlays/prod`. Replace every `example.invalid`, `REPLACE_*` and the image tag.
 
 Poll interval: 1000 ms in every environment (ADR-0003: keep at or below 2000 ms to hold the 5 s notification budget).
 
@@ -124,7 +130,7 @@ migrating, re-run the grant block of `002_grants.sql` as the schema owner. Roles
 ### Release order and migrations
 1. Create/verify DB roles and secrets (first deploy only).
 2. Run the migration Job with the new image, wait for completion:
-   `kubectl -n <ns> delete job configuration-migrate --ignore-not-found`, apply, then
+   `kubectl -n <ns> delete job configuration-migrate --ignore-not-found`, apply (with `-n <ns>` or the overlay namespace), then
    `kubectl -n <ns> wait --for=condition=complete job/configuration-migrate --timeout=10m`.
    The MigrationRunner holds a PostgreSQL advisory lock, so concurrent runs serialize. API replicas never migrate.
 3. Roll out the Deployment (`kubectl apply -k deploy/k8s/overlays/<env>`; the Job manifest is part of the base, so for
@@ -139,7 +145,8 @@ Database restore changes the revision epoch (ADR-0001/0003); clients handle it.
 `--job rotate-epoch` (API DB role) is a manual post-restore step, not scheduled: there is deliberately no CronJob. After restoring a
 backup and before sending traffic, run it once so clients see a new epoch and resync:
 `kubectl -n <ns> create job --from=cronjob/configuration-registry-sync rotate-epoch-manual --dry-run=client -o yaml`, change the
-container `args` to `["--job","rotate-epoch"]`, apply, then `kubectl -n <ns> wait --for=condition=complete job/rotate-epoch-manual`.
+container `args` to `["--job","rotate-epoch"]`, create it with `kubectl -n <ns> create -f -` (the second kubectl needs `-n <ns>` too), then
+`kubectl -n <ns> wait --for=condition=complete job/rotate-epoch-manual`.
 Details: the backend "Operations runbook".
 
 ### Retention CronJob
@@ -182,9 +189,9 @@ Dashboards/alerts are not included yet.
 
 ## Later (not done; only after API, client package and admin UI are finished)
 - Kubernetes for the admin UI (a first version is in `deploy/k8s/components/admin-ui`, used by the test overlay and not run on a cluster; HSTS, production overlay and monitoring remain): Deployment (read-only root filesystem, `emptyDir` on `/tmp`, runAsNonRoot 101, probes on `/ui-health`,
-  small resources), Service, ConfigMap with the `UI_*` values per environment, Ingress path `/` on the API host (`/v1` keeps going
+  small resources), Service, ConfigMap with the `UI_*` values per environment, Ingress path `/` on its own host (it may share the API host: `/v1` keeps going
   straight to the API), HSTS at the ingress, NetworkPolicy. Set `UI_API_UPSTREAM` to the full service name (nginx does not use DNS
-  search domains), although behind this ingress the proxy is not used.
+  search domains).
 - CI: add `check:api`, `check:examples` and the mock browser tests (`e2e:mock`) to the UI job.
 - Keycloak redirect URI, web origin and post-logout URI of `configuration-admin-ui` per environment.
 

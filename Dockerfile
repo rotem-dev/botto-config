@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1
 # Configuration API image (Linux, .NET 10, non-root). Build context: repository root.
+# The final image is pinned by digest. The sdk (build stage) image is not pinned yet: pin it the same way after pulling it.
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
@@ -14,7 +15,7 @@ COPY src/ src/
 RUN dotnet publish src/ConfigurationService.Api/ConfigurationService.Api.csproj \
     -c Release --no-restore -o /app/publish /p:UseAppHost=false
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
+FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:446dbac5f41166b69462c29c109999b5bfc893993c4fe112cfe4a25e953272c5 AS final
 WORKDIR /app
 COPY --from=build /app/publish .
 

@@ -3,8 +3,11 @@ name: Release images
 # Builds the API image and the admin UI image and pushes them to a container registry (GHCR by default).
 # Starts when a tag like v1.2.3 is pushed. Settings (all optional, repository variables and secrets):
 #   IMAGE_REGISTRY            variable  registry host, default ghcr.io
-#   IMAGE_REGISTRY_USERNAME   variable  user for a registry other than GHCR, default the GitHub actor
-#   IMAGE_REGISTRY_PASSWORD   secret    password or token for a registry other than GHCR, default the built-in GITHUB_TOKEN
+#   IMAGE_REGISTRY_USERNAME   variable  user for a registry other than GHCR (required there)
+#   IMAGE_REGISTRY_PASSWORD   secret    password or token for a registry other than GHCR (required there)
+#   ALLOW_FORK_RELEASE        variable  set to true to release from a real GitHub fork
+# For ghcr.io the built-in GITHUB_TOKEN is used. It is never sent to any other registry.
+# The jobs run in the environment "images" (set required reviewers and a tag rule there).
 # Image names: <registry>/<owner>/botto-config-api and <registry>/<owner>/botto-config-admin-ui
 # Tags: the version (tag without the v) and sha-<first 12 characters of the commit>. There is no "latest" tag.
 on:
@@ -19,11 +22,37 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  test:
+    # A real GitHub fork skips the release unless the variable ALLOW_FORK_RELEASE is 'true'.
+    if: github.event.repository.fork == false || vars.ALLOW_FORK_RELEASE == 'true'
+    runs-on: ubuntu-latest   # Docker is preinstalled: required by Testcontainers (postgres:16)
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tagged commit must be on main
+        run: |
+          # fetch-depth 0 above gives the remote-tracking ref origin/main (no extra fetch, no credentials needed).
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "The tagged commit is not on main. Tag a commit that is on main." >&2
+            exit 1
+          fi
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - run: dotnet restore
+      - run: dotnet build --no-restore -c Release
+      - run: dotnet test --no-build -c Release
+
   push:
-    # Forks never push images.
-    if: github.event.repository.fork == false
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    environment: images
     permissions:
       contents: read
       packages: write
@@ -63,11 +92,30 @@ jobs:
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      - name: Registry settings (other registries need a user name and a password)
+        if: env.REGISTRY != 'ghcr.io'
+        env:
+          REGISTRY_USER: ${{ vars.IMAGE_REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.IMAGE_REGISTRY_PASSWORD }}
+        run: |
+          if [ -z "$REGISTRY_USER" ] || [ -z "$REGISTRY_PASSWORD" ]; then
+            echo "For the registry '${REGISTRY}' set the variable IMAGE_REGISTRY_USERNAME and the secret IMAGE_REGISTRY_PASSWORD." >&2
+            exit 1
+          fi
+      - name: Log in to ghcr.io with the built-in token
+        if: env.REGISTRY == 'ghcr.io'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Log in to another registry
+        if: env.REGISTRY != 'ghcr.io'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
-          username: ${{ vars.IMAGE_REGISTRY_USERNAME || github.actor }}
-          password: ${{ secrets.IMAGE_REGISTRY_PASSWORD || secrets.GITHUB_TOKEN }}
+          username: ${{ vars.IMAGE_REGISTRY_USERNAME }}
+          password: ${{ secrets.IMAGE_REGISTRY_PASSWORD }}
       - name: Build and push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -79,5 +127,3 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ steps.meta.outputs.version }}
-          cache-from: type=gha,scope=${{ matrix.name }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.name }}

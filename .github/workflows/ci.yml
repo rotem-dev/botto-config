@@ -29,6 +29,7 @@ jobs:
       - run: dotnet build --no-restore -c Release
       - name: Vulnerable packages (fail on high or critical)
         run: |
+          set -o pipefail
           dotnet list package --vulnerable --include-transitive 2>&1 | tee vuln.txt
           if grep -Eq '^\s*>.*\b(High|Critical)\b' vuln.txt; then echo "High/critical vulnerable package found"; exit 1; fi
       - name: Test (unit + PostgreSQL integration via Testcontainers)

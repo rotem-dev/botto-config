@@ -62,7 +62,9 @@ read the "If not" line of the step when you do.
 | `<PG_NAMESPACE>` | the namespace where the existing PostgreSQL (`postgres-0`) runs |
 | `<UI_HOST>` | the name people type for the admin UI, for example `config-admin.test.local` |
 | `<API_HOST>` | the name applications use for the API, for example `config-api.test.local` |
-| `<KEYCLOAK_HOST>`, `<REALM>` | your Keycloak address (without `/realms/...`) and the realm name for test |
+| `<KEYCLOAK_HOST>` | the host name of Keycloak only, **without** `https://` and without a path, for example `keycloak.test.local` |
+| `<KEYCLOAK_BASE>` | `https://<KEYCLOAK_HOST>`, plus the path prefix `/auth` if your Keycloak has one (without `/realms/...`), for example `https://keycloak.test.local` |
+| `<REALM>` | the realm name for test |
 | `<OWNER>` | the GitHub account that owns the repository (lower case) |
 | `<TAG>` | the image version, for example `0.3.0` |
 
@@ -124,13 +126,14 @@ Write these down (a text note on your PC is fine, **not** secrets). You need the
 |---|---|---|
 | `<PG_NAMESPACE>` | `kubectl get statefulset -A` and look for `postgres` | `databases` |
 | PostgreSQL version | step 7.1 (must be **15 or newer**) | 16.x |
-| `<KEYCLOAK_HOST>` and `<REALM>` | your Keycloak administrator. The realm for this service is proposed as `configuration-test` (not confirmed) | `https://keycloak.test.local`, `configuration-test` |
-| The Keycloak issuer | `https://<KEYCLOAK_HOST>/realms/<REALM>`. Include a context path such as `/auth` if your Keycloak has one: `https://<KEYCLOAK_HOST>/auth/realms/<REALM>` | |
+| `<KEYCLOAK_HOST>` and `<REALM>` | your Keycloak administrator. The realm for this service is proposed as `configuration-test` (not confirmed) | `keycloak.test.local` (host only), `configuration-test` |
+| `<KEYCLOAK_BASE>` | `https://<KEYCLOAK_HOST>`, and `/auth` after it if your Keycloak has that prefix | `https://keycloak.test.local` |
+| The Keycloak issuer | `<KEYCLOAK_BASE>/realms/<REALM>` | `https://keycloak.test.local/realms/configuration-test` |
 | `<UI_HOST>`, `<API_HOST>` | you decide (section 9). They need DNS names or entries in the hosts files of the people who use them | |
 | The registry and `<OWNER>` | section 4 | `ghcr.io`, `rotem-dev` |
 | `<TAG>` | section 4 | `0.3.0` |
 
-Test the issuer from your PC browser: open `https://<KEYCLOAK_HOST>/realms/<REALM>/.well-known/openid-configuration`. You should see
+Test the issuer from your PC browser: open `<KEYCLOAK_BASE>/realms/<REALM>/.well-known/openid-configuration`. You should see
 JSON with an `issuer` field. **The `issuer` text in that JSON is the exact value you must use** for `Authentication__Authority`. If it
 differs from what you expected (for example it has `/auth`, or a different host name), use the one in the JSON.
 
@@ -205,6 +208,10 @@ kubectl -n np-test run probe2 --rm -i --restart=Never --image=busybox:stable -- 
 **You should see:** `wget: download timed out`. That proves rules are enforced. If you still see the nginx page, rules are **not**
 enforced on this cluster. Clean up in both cases: `kubectl delete namespace np-test`.
 
+**If not:** if `ps` or the config file shows `disable-network-policy`, or the second `wget` still shows the page, the rules are not enforced. The manifests still work, but the
+protection is missing: tell the cluster admin before real use. If `Forbidden` appears on `create namespace`, your account may not create namespaces: skip this test. If the nginx pod never
+becomes ready, the cluster cannot pull the image (see the next paragraph).
+
 **If the images cannot be pulled** (no internet on the cluster): use any small web image and any image with `wget` that you already have. **Not tested.**
 
 ---
@@ -224,7 +231,7 @@ two tags: `0.3.0` and `sha-<12 characters of the commit>`. There is **no** `late
 **Always use a fixed version tag (or a digest), never a moving name.** "Digest" is the exact fingerprint of an image
 (`sha256:...`). A version tag is simple and good enough for test. A digest is stronger because nobody can change what it points to.
 
-**Choose one option. I recommend (a).**
+**Choose one option. Recommended: (a).**
 
 | | Option | Good | Bad |
 |---|---|---|---|
@@ -258,20 +265,33 @@ account differs.
    Use the same version tags.
 2. Create the pull secret. **Where:** Admin shell (section 5 must be done first). The password is typed at a hidden prompt:
 
+   The password is never put on a command line (a command line is visible to other users of the machine). It goes into a small
+   `.dockerconfigjson` file that only you can read. The file is made in a folder on `/dev/shm` (memory, not disk) where that exists:
+
    ```bash
+   OLD_UMASK=$(umask); umask 077
+   DCJ=$(mktemp -d /dev/shm/regcfg.XXXXXX 2>/dev/null || mktemp -d)
+   read -rp 'Registry user: ' REGUSER
    read -rsp 'Registry password: ' REGPW; echo
-   kubectl -n configuration-test create secret docker-registry registry-pull \
-     --docker-server=<REGISTRY_HOST> --docker-username=<REGISTRY_USER> --docker-password="$REGPW"
-   unset REGPW
+   AUTH=$(printf '%s:%s' "$REGUSER" "$REGPW" | base64 | tr -d '\n')
+   printf '{"auths":{"<REGISTRY_HOST>":{"auth":"%s"}}}' "$AUTH" > "$DCJ/.dockerconfigjson"
+   unset REGUSER REGPW AUTH
+   kubectl -n configuration-test create secret generic registry-pull \
+     --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson="$DCJ/.dockerconfigjson"
+   shred -u "$DCJ/.dockerconfigjson"; rmdir "$DCJ"; umask "$OLD_UMASK"
    ```
-   **You should see:** `secret/registry-pull created`.
-3. Tell the service account to use it. The pods use the service account `configuration-api`. After the first apply (section 11), run:
+   **You should see:** `secret/registry-pull created`. (`shred` is best effort on journaling file systems and SSDs; that is why the file is kept on `/dev/shm`.)
+3. Tell the service accounts to use it. The API, the jobs and the UI use the service accounts `configuration-api` and `configuration-admin-ui`. After the first apply (section 11), run:
 
    ```bash
    kubectl -n configuration-test patch serviceaccount configuration-api -p '{"imagePullSecrets":[{"name":"registry-pull"}]}'
+   kubectl -n configuration-test patch serviceaccount configuration-admin-ui -p '{"imagePullSecrets":[{"name":"registry-pull"}]}'
    ```
    (Better: add `imagePullSecrets` to the overlay with a patch, so that it stays after every apply. **Not tested.**)
 4. In the overlay (section 10) set `newName` to `<REGISTRY_HOST>/<path>/botto-config-api` and the same for the UI.
+
+**If not:** `unauthorized` or `ImagePullBackOff` on a pod: the user or password is wrong, `<REGISTRY_HOST>` in the file does not equal the host in the image name, or step 3 was not done
+(`kubectl -n configuration-test describe pod <name>` shows the Events). Delete the Secret (`kubectl -n configuration-test delete secret registry-pull`) and make it again. If `/dev/shm` does not exist, `mktemp -d` uses the normal temp folder.
 
 ### Option (c): no registry (images built on your PC, copied to the nodes)
 
@@ -310,7 +330,8 @@ account differs.
    CronJob is `/spec/jobTemplate/spec/template/spec/containers/0/imagePullPolicy`). **Not tested.**
 5. Delete `configuration-images.tar` when done. It is only an image (no secrets), but it is large.
 
-If the pod shows `ErrImageNeverPull` or `ImagePullBackOff` with option (c), the import is missing on the node that the pod landed on.
+**If not:** if the pod shows `ErrImageNeverPull` or `ImagePullBackOff` with option (c), the import is missing on the node that the pod landed on: run step 3 on that node
+(`kubectl -n configuration-test get pod -o wide` shows the node). `k3s: command not found` on a node: it is not k3s; import with that runtime's own tool (for example `ctr -n k8s.io images import`). `docker build` fails: read the first error line, and check you are in the repository folder.
 
 ---
 
@@ -355,10 +376,10 @@ two different names (for example inside and outside), the token carries the name
 
 **The API pod must be able to reach and trust Keycloak.** The API downloads the signing keys from `<issuer>/.well-known/openid-configuration`
 from **inside the cluster**. Two things can break this:
-- The cluster DNS cannot resolve `<KEYCLOAK_HOST>`. Test in step 12.1.
+- The cluster DNS cannot resolve `<KEYCLOAK_HOST>`. Test in step 12.2.
 - Keycloak uses a certificate from your internal CA or a self-signed one. The .NET runtime in the API image then rejects it, and every call
   fails with 401. The fix is to add your CA certificate to the pod (a ConfigMap with the CA file, mounted, and the environment variable
-  `SSL_CERT_FILE` pointing to it). **This is not in the manifests, and it is Not tested.** Ask me (or the platform engineer) for the patch
+  `SSL_CERT_FILE` pointing to it). **This is not in the manifests, and it is Not tested.** Ask the platform team for the patch
   when you know your Keycloak uses a private CA.
 - If your test Keycloak is plain `http://`: set `Authentication__RequireHttpsMetadata=false` in the overlay (test only). Browsers also
   refuse sign-in from an `https` UI to an `http` Keycloak in some setups. **Not tested.**
@@ -432,6 +453,9 @@ them in your password manager, and keep them there: you type each of them once m
 ```
 **You should see:** `Enter new password for user "configuration_owner":` and `Enter it again:`, and no echo. Three times.
 
+**If not:** `role "..." does not exist`: step 7.2 did not run for that role (list roles with `\du`). `Passwords didn't match`: you typed two different texts; run the same `\password` line again.
+`permission denied`: you are not connected as `postgres` (step 7.1).
+
 ### Step 7.4. Create the database, close it to others, create citext
 
 ```sql
@@ -465,6 +489,9 @@ SELECT datname, pg_get_userbyid(datdba) AS owner FROM pg_database WHERE datname 
 ```
 **You should see** three rows, all with `rolsuper f`, `rolcreatedb f`, `rolcreaterole f`, `rolcanlogin t`, `has_password t`; and the database owner
 `configuration_owner`. The query shows only "is there a password", never the password or its hash.
+
+**If not:** fewer than three rows: run step 7.2 for the missing role. A role with `rolsuper t` or `rolcreatedb t`: `ALTER ROLE <name> NOSUPERUSER NOCREATEDB NOCREATEROLE;`.
+`has_password f`: run step 7.3 for that role. A wrong owner: `ALTER DATABASE configuration OWNER TO configuration_owner;`. No database row: step 7.4 did not run.
 
 Leave psql with `\q`.
 
@@ -503,7 +530,7 @@ The database host is the cluster DNS name `postgres.<PG_NAMESPACE>.svc.cluster.l
 **Where:** Admin shell. `read -rsp` asks for a value and shows nothing; `printf` writes it into a file. The value is never printed and not saved in the history.
 
 ```bash
-umask 077
+OLD_UMASK=$(umask); umask 077
 mkdir -p ~/configuration-test-secrets && cd ~/configuration-test-secrets
 HOST=postgres.<PG_NAMESPACE>.svc.cluster.local
 
@@ -519,8 +546,10 @@ printf 'Host=%s;Port=5432;Database=configuration;Username=configuration_owner;Pa
 read -rsp 'Client secret of configuration-registry-sync (from Keycloak): ' PW; echo
 printf '%s' "$PW" > KeycloakSync__ClientSecret
 unset PW
+umask "$OLD_UMASK"
 ls -l
 ```
+(The first line saves your old `umask` and the line before `ls` puts it back, so the rest of your shell session is not changed.)
 
 **You should see:** four files, each `-rw-------` (only you can read them), and the prompts showing no text. `printf '%s'` adds no line
 ending, which matters (a line ending inside a connection string breaks it).
@@ -547,6 +576,9 @@ kubectl -n configuration-test create secret generic configuration-keycloak-sync 
 
 **You should see:** `secret/configuration-db created` and `secret/configuration-keycloak-sync created`.
 
+**If not:** `AlreadyExists`: delete it (`kubectl -n configuration-test delete secret <name>`) and run the command again. `No such file or directory`: you are not in the secrets folder (`cd ~/configuration-test-secrets`)
+or step 8.1 did not finish. `namespaces "configuration-test" not found`: section 5. `Forbidden`: your account may not create Secrets here; ask the cluster admin.
+
 ### Step 8.3. Check them without showing them, then delete the files
 
 ```bash
@@ -555,6 +587,8 @@ kubectl -n configuration-test get secret configuration-db configuration-keycloak
 ```
 **You should see:** the key names with sizes, no values. (Do **not** use `-o yaml` or `-o json` on a secret: they print the values.)
 
+**If not:** `NotFound`: step 8.2 did not create that Secret. A missing key name or a size of 0: delete the Secret, make the file again (step 8.1) and redo 8.2. Do not delete the files before this check passes.
+
 Now remove the files and go back to the repository folder:
 
 ```bash
@@ -562,11 +596,14 @@ cd ~ && shred -u ~/configuration-test-secrets/* 2>/dev/null; rm -rf ~/configurat
 ```
 Keep the passwords only in your password manager.
 
+`shred` is best effort. On journaling file systems (ext4, XFS and others) and on SSDs it cannot promise that old copies are gone. Where you can, make the secret files in a memory
+folder instead (for example `/dev/shm/configuration-test-secrets` in step 8.1: it never reaches the disk). If `shred` is not found, `rm -rf` is the fallback.
+
 **Good to know.** A Kubernetes Secret is only base64, not encryption. People who may read Secrets in this namespace can read the passwords.
 Give that right to as few people as possible. k3s can encrypt Secrets on disk (`--secrets-encryption` on the server; **Not tested**, ask the cluster admin).
 
 **To change a password later:** change it in PostgreSQL (`\password <role>`), build the file again, then
-`kubectl -n configuration-test create secret generic configuration-db ... --dry-run=client -o yaml | kubectl apply -f -` (**Not tested**), then
+`kubectl -n configuration-test create secret generic configuration-db ... --dry-run=client -o yaml | kubectl -n configuration-test apply -f -` (**Not tested**), then
 `kubectl -n configuration-test rollout restart deploy/configuration-api`. Secrets read as environment variables are only read at pod start.
 
 ---
@@ -574,8 +611,8 @@ Give that right to as few people as possible. k3s can encrypt Secrets on disk (`
 ## 9. Choose how people reach the service (Ingress and TLS)
 
 **This needs a decision from you.** The admin UI must be reached through HTTPS in real use. Reason: the sign-in uses PKCE (a secure code
-exchange) in the browser, and browsers give the needed crypto functions only to HTTPS pages (and to `localhost`). Over plain `http://<UI_HOST>` I
-expect sign-in to fail with a message about missing crypto support. **Not tested.** The sign-in cookie and the Keycloak settings also assume HTTPS.
+exchange) in the browser, and browsers give the needed crypto functions only to HTTPS pages (and to `localhost`). Over plain `http://<UI_HOST>` sign-in is
+expected to fail with a message about missing crypto support. **Not tested.** The sign-in cookie and the Keycloak settings also assume HTTPS.
 
 Two names are used (you may use one name for both, see below):
 - `<UI_HOST>`: people open this in the browser. The UI proxies `/v1/admin/` to the API, so the browser stays on this one address (same origin, no CORS).
@@ -591,8 +628,11 @@ Both names must point to the Traefik address from step 3.2 (DNS records, or the 
 | **D. Plain HTTP, no TLS** | Remove `tls` from the ingresses. | Simplest for the API only. | **The admin UI sign-in will most likely not work** (see above). Tokens and settings travel unencrypted. Test network only. |
 | **E. LoadBalancer Service** | The Service itself gets an address (k3s gives it a node address and a port). No Ingress. | Needs no ingress controller. | No host names, no TLS. Not usable for the UI. Only for a quick API check. |
 
-**My recommendation:** **A** if you have an internal CA, otherwise **B** for the first test, and cert-manager (**C**) as the step
+**Recommended:** **A** if you have an internal CA, otherwise **B** for the first test, and cert-manager (**C**) as the step
 towards production. Do not use D for the UI. Use two host names (`<UI_HOST>` and `<API_HOST>`); they can point to the same Traefik address.
+
+**HTTPS only.** The test overlay puts the annotation `traefik.ingress.kubernetes.io/router.entrypoints: websecure` on both Ingresses. Traefik then serves them only on its HTTPS entry point, so tokens never travel over plain HTTP.
+Option D (plain HTTP) must remove or change this annotation (see the patch below).
 
 **One name instead of two** also works: set `<UI_HOST>` and `<API_HOST>` to the same name. Traefik then sends `/v1` to the API and everything else to the UI
 (the longer path wins). The Keycloak URI for the UI is then that name.
@@ -602,12 +642,13 @@ towards production. Do not use D for the UI. Use two host names (`<UI_HOST>` and
 **Option B, self-signed.** Where: Admin shell, in a throw-away folder outside the repository.
 
 ```bash
-umask 077
+OLD_UMASK=$(umask); umask 077
 mkdir -p ~/configuration-test-tls && cd ~/configuration-test-tls
 openssl req -x509 -newkey rsa:2048 -sha256 -days 365 -nodes \
   -keyout tls.key -out tls.crt -subj "/CN=<UI_HOST>" \
   -addext "subjectAltName=DNS:<UI_HOST>,DNS:<API_HOST>"
 openssl x509 -in tls.crt -noout -subject -ext subjectAltName -enddate
+umask "$OLD_UMASK"
 ```
 **You should see:** the subject, both names in the alternative-name list, and an end date a year away.
 
@@ -620,6 +661,7 @@ kubectl -n configuration-test create secret tls configuration-api-tls      --cer
 kubectl -n configuration-test create secret tls configuration-admin-ui-tls --cert=tls.crt --key=tls.key
 cd ~ && shred -u ~/configuration-test-tls/tls.key; rm -rf ~/configuration-test-tls
 ```
+(`shred` is best effort on journaling disks and SSDs; use a memory folder such as `/dev/shm/configuration-test-tls` if you have one. For option A, run `umask "$OLD_UMASK"` after you copy the files in.)
 **You should see:** `secret/... created` twice. (If you chose option B and want to trust the certificate on your PCs, keep a copy of `tls.crt` before you delete the
 folder; it is the public part and needs no protection.) The names of the two secrets are what the manifests expect.
 
@@ -630,18 +672,26 @@ folder; it is the public part and needs no protection.) The names of the two sec
 Only if you chose them. Add to the `patches:` list in the overlay (section 10). Both snippets were rendered successfully with `kubectl kustomize`.
 
 ```yaml
-  # Option D: no TLS on any Ingress
+  # Option D: no TLS on any Ingress, and no "websecure only" annotation (it would make the Ingress unreachable over HTTP)
   - target: {kind: Ingress}
     patch: |-
       - op: remove
         path: /spec/tls
-  # Option E: the API Service gets its own address
+      - op: remove
+        path: /metadata/annotations/traefik.ingress.kubernetes.io~1router.entrypoints
+  # Option E: the API Service gets its own address, on port 8081 (see the note below)
   - target: {kind: Service, name: configuration-api}
     patch: |-
       - op: replace
         path: /spec/type
         value: LoadBalancer
+      - op: replace
+        path: /spec/ports/0/port
+        value: 8081
 ```
+**Option E and port 8081.** k3s's built-in load balancer (ServiceLB) opens the Service port on the node itself. Traefik already holds ports 80 and 443 there, so a LoadBalancer Service on port 80 would clash with it (pending or failing). The patch
+therefore uses port 8081; call the API as `http://<NODE_ADDRESS>:8081/v1/...`. Pick another free port if 8081 is taken. Note that the UI proxy (`UI_API_UPSTREAM`) uses the **cluster** address on port 80 (`configuration-api.<namespace>.svc.cluster.local:80`); with this patch change it to `:8081`.
+
 Then skip step 9.1 (no TLS secrets) and use `http://` instead of `https://` in this guide (and in Keycloak). **Not tested.**
 
 ---
@@ -659,7 +709,7 @@ removes the two External Secrets (you made the Secrets by hand).
 | Replace | With |
 |---|---|
 | `REPLACE_WITH_RELEASE_TAG` (twice) | `<TAG>` from section 4 |
-| `REPLACE_KEYCLOAK_HOST/realms/REPLACE_REALM` (twice) | the exact issuer from section 2, **after** the `https://` that is already there. Example: `keycloak.test.local/realms/configuration-test` (keep any `/auth`, as in the issuer) |
+| `REPLACE_KEYCLOAK_HOST/realms/REPLACE_REALM` (twice) | the exact issuer from section 2, **after** the `https://` that is already there: `<KEYCLOAK_HOST>`, then the `/auth` prefix if you have one, then `/realms/<REALM>`. Example: `keycloak.test.local/realms/configuration-test` (or `keycloak.test.local/auth/realms/configuration-test`) |
 | `REPLACE_API_HOST` (twice) | `<API_HOST>` |
 | `REPLACE_UI_HOST` (twice) | `<UI_HOST>` |
 | `ghcr.io/rotem-dev/...` | your registry and path, if not GHCR (section 4, options b and c) |
@@ -686,6 +736,9 @@ grep -n "REPLACE\|example.invalid" deploy/k8s/overlays/test/kustomization.yaml
 ```
 This must print nothing.
 
+**If not:** each line shown is a value you did not replace: open the file at that line number and replace it with the value from the table. `example.invalid` or `REPLACE_..._HOST` left over means
+a host name is missing.
+
 ### Step 10.2. Render and read it
 
 ```bash
@@ -695,7 +748,7 @@ grep -c '^kind:' /tmp/test-rendered.yaml
 grep -n 'image:' /tmp/test-rendered.yaml
 grep -n 'ExternalSecret\|REPLACE\|example.invalid' /tmp/test-rendered.yaml
 ```
-**You should see:** exit code `0`, **14** objects (ServiceAccount, 2 ConfigMaps, 2 Services, 2 Deployments, 2 CronJobs, PodDisruptionBudget, Job,
+**You should see:** exit code `0`, **15** objects (2 ServiceAccounts, 2 ConfigMaps, 2 Services, 2 Deployments, 2 CronJobs, PodDisruptionBudget, Job,
 2 Ingresses, NetworkPolicy), five `image:` lines with your registry and tag, and the last command printing nothing.
 
 **If not:** `error: ... does not exist; cannot merge or replace` means a name in `configMapGenerator` or a patch `target` does not match: check spelling. A YAML
@@ -856,7 +909,7 @@ Stop the tunnel with Ctrl+C in terminal 1.
 
 ```bash
 kubectl -n configuration-test run kc-check --rm -i --restart=Never --image=curlimages/curl:8.11.1 -- \
-  curl -s -o /dev/null -w "keycloak: %{http_code}\n" https://<KEYCLOAK_HOST>/realms/<REALM>/.well-known/openid-configuration
+  curl -s -o /dev/null -w "keycloak: %{http_code}\n" <KEYCLOAK_BASE>/realms/<REALM>/.well-known/openid-configuration
 ```
 **You should see:** `keycloak: 200`. (This uses a small public image; if your cluster cannot pull it, use any image that has `curl`.) The pod runs inside the
 namespace, so the NetworkPolicy of the API (which only limits traffic **to** the API) does not matter here. If you get a certificate error (`60`), your Keycloak uses a private CA: section 6.
@@ -898,7 +951,7 @@ Read-SecretToEnv VERIFY_EDITOR_BOTH_PASSWORD
 Read-SecretToEnv VERIFY_SHARED_PASSWORD
 Read-SecretToEnv VERIFY_SERVICE_ACCOUNT_SECRET
 New-Item -ItemType Directory -Force local-results | Out-Null
-./docs/keycloak/verify-tokens.ps1 -BaseUrl https://<KEYCLOAK_HOST> -Realm <REALM> -EvidenceFile ./local-results/ac6-evidence-test.json
+./docs/keycloak/verify-tokens.ps1 -BaseUrl <KEYCLOAK_BASE> -Realm <REALM> -EvidenceFile ./local-results/ac6-evidence-test.json
 Remove-Item Env:VERIFY_* -ErrorAction SilentlyContinue
 ```
 `-BaseUrl` is the Keycloak address **without** `/realms/...` (with `/auth` if your Keycloak has it). `<REALM>` is your test realm (the script's default is `configuration-test`).
@@ -929,7 +982,7 @@ the registry knows the pair (step 11.4).
 
 ```powershell
 $env:ConfigurationService__ApiBaseUrl = 'https://<API_HOST>'
-$env:ConfigurationService__Authority  = 'https://<KEYCLOAK_HOST>/realms/<REALM>'
+$env:ConfigurationService__Authority  = '<KEYCLOAK_BASE>/realms/<REALM>'
 $s = Read-Host 'client secret of billing-acme' -AsSecureString
 $env:ConfigurationService__ClientSecret = [System.Net.NetworkCredential]::new('', $s).Password
 dotnet run --project samples/ConfigurationService.Client.Sample
@@ -945,7 +998,7 @@ Stop it with Ctrl+C, then `Remove-Item Env:ConfigurationService__ClientSecret`.
 
 ## 13. What is inside the manifests: probes, resources, network rules
 
-I checked the manifests in `deploy/k8s` for these. All of this was read from the files and rendered; **none was run on a cluster**.
+The manifests in `deploy/k8s` were checked for these. All of this was read from the files and rendered; **none was run on a cluster**.
 
 | Item | API Deployment | Admin UI Deployment | Jobs and CronJobs |
 |---|---|---|---|
@@ -980,9 +1033,10 @@ The database is the only thing that holds your data. Pods, Secrets and manifests
 ### Step 14.1. Make a backup
 
 ```bash
-umask 077
+OLD_UMASK=$(umask); umask 077
 mkdir -p ~/configuration-backups
 kubectl exec -n <PG_NAMESPACE> postgres-0 -- pg_dump -U postgres -Fc configuration > ~/configuration-backups/configuration-$(date +%Y%m%d-%H%M).dump
+umask "$OLD_UMASK"
 ls -l ~/configuration-backups
 ```
 `-Fc` is the "custom" format: compressed and good for `pg_restore`. **You should see:** a file with size above zero (a few tens of kB for a small database).
@@ -1021,6 +1075,9 @@ done
 **You should see:** the same numbers for both (if people changed settings between the dump and now, the live numbers are higher).
 Clean up: `kubectl exec -n <PG_NAMESPACE> postgres-0 -- psql -U postgres -c 'DROP DATABASE configuration_restore_test'`.
 
+**If not:** `database "configuration_restore_test" already exists`: an earlier test was not cleaned up; drop it with the clean-up command above and start again. `role "..." does not exist` in `pg_restore`: create the roles first (step 7.2).
+`No such file or directory`: the dump path is wrong (`ls ~/configuration-backups`). Counts that differ much, or a restore that stops with errors: do not trust that dump; make a new one (step 14.1).
+
 ### Step 14.3. A real restore (after data loss), with the rotate-epoch step
 
 **Why the epoch step matters.** Every change moves a **revision** (`epoch` plus a number). Applications remember the last revision they saw, and **ignore**
@@ -1036,6 +1093,9 @@ service a new epoch, so every client sees "a new generation" and reloads everyth
    kubectl -n configuration-test patch cronjob configuration-retention -p '{"spec":{"suspend":true}}'
    ```
    Applications keep their last values while the API is down (the client keeps serving the last snapshot).
+
+   **If not:** `NotFound` for the Deployment or a CronJob: the name or the namespace is wrong (`kubectl -n configuration-test get deploy,cronjob`). `Forbidden`: your account may not scale or patch here. Do not go on to step 2 until the API shows `0/0` replicas
+   (`kubectl -n configuration-test get deploy configuration-api`), or `DROP DATABASE` will fail or lose writes.
 2. Replace the database (the old one is deleted: be sure the dump is the one you want, and make a fresh dump first if the old data is still readable):
 
    ```bash
@@ -1045,17 +1105,22 @@ service a new epoch, so every client sees "a new generation" and reloads everyth
    kubectl exec -i -n <PG_NAMESPACE> postgres-0 -- pg_restore -U postgres -d configuration < ~/configuration-backups/<file>.dump
    ```
    The dump has the table rights, so they come back with it. The roles must exist (step 7). **Not tested.**
+
+   **If not:** `database "configuration" is being accessed by other users`: something still holds a connection (the API pods, a job or an admin tool): check step 1, then `kubectl exec -n <PG_NAMESPACE> postgres-0 -- psql -U postgres -c "SELECT pid, usename, application_name FROM pg_stat_activity WHERE datname='configuration'"`.
+   `role "configuration_owner" does not exist`: step 7.2. `No such file or directory` for the dump: check the path. Errors from `pg_restore`: read them; if the restore is incomplete, repeat this step (the `DROP DATABASE` line makes it start clean).
 3. Start the API and wait until it is ready:
 
    ```bash
    kubectl -n configuration-test scale deploy/configuration-api --replicas=2
    kubectl -n configuration-test rollout status deploy/configuration-api --timeout=5m
    ```
+
+   **If not:** the rollout does not finish: read why (`kubectl -n configuration-test logs deploy/configuration-api`, and `describe pod`). Usually the database (step 2 did not finish, or a password differs), a missing Secret, or an image pull problem (section 4).
 4. **Rotate the epoch**, as a one-time Job made from the registry-sync CronJob with another argument. It needs only the API database role:
 
    ```bash
    kubectl -n configuration-test create job --from=cronjob/configuration-registry-sync rotate-epoch-manual --dry-run=client -o yaml \
-     | sed 's/^\( *\)- registry-sync$/\1- rotate-epoch/' | kubectl create -f -
+     | sed 's/^\( *\)- registry-sync$/\1- rotate-epoch/' | kubectl -n configuration-test create -f -
    kubectl -n configuration-test wait --for=condition=complete job/rotate-epoch-manual --timeout=3m
    kubectl -n configuration-test logs job/rotate-epoch-manual
    ```
@@ -1069,6 +1134,8 @@ service a new epoch, so every client sees "a new generation" and reloads everyth
    kubectl -n configuration-test patch cronjob configuration-retention -p '{"spec":{"suspend":false}}'
    ```
    Then repeat step 12.1 and the sample (12.6): its `revision` shows a **new epoch** and it reloads.
+
+   **If not:** `NotFound`: the CronJob name is wrong (`kubectl -n configuration-test get cronjob`). After the patch the `SUSPEND` column must say `False` for both. If the sample still shows the old epoch, step 4 did not run or `sed` changed nothing: check the Job arguments as described in step 4.
 
 ---
 
@@ -1116,8 +1183,8 @@ Each migration runs in its own database transaction. A failed one leaves **nothi
 **1. The PostgreSQL Service is a LoadBalancer.** On your cluster the `postgres` Service is of type `LoadBalancer`, so the database port 5432 is reachable from the
 network **outside** the cluster, not only from pods. Why this matters: anyone on that network can try to guess passwords of **every** role in the server (the admin `postgres` role included), and
 all databases on it are exposed to those guesses, not only `configuration`. The `configuration` service does not need this: it uses the cluster name `postgres.<PG_NAMESPACE>.svc.cluster.local`, which stays
-inside the cluster. What I recommend, in order:
-   1. **Change the Service to `ClusterIP`** if nothing outside the cluster needs the database. (`kubectl -n <PG_NAMESPACE> patch svc postgres -p '{"spec":{"type":"ClusterIP"}}'`. First ask who uses it from outside: other apps, admin tools, backups.) **This is the owner's decision; I changed nothing.**
+inside the cluster. Recommended order:
+   1. **Change the Service to `ClusterIP`** if nothing outside the cluster needs the database. (`kubectl -n <PG_NAMESPACE> patch svc postgres -p '{"spec":{"type":"ClusterIP"}}'`. First ask who uses it from outside: other apps, admin tools, backups.) **This is the owner's decision. This guide changes nothing.**
    2. If outside access is needed: allow only known addresses (firewall at the server or the network, or `loadBalancerSourceRanges` where supported, **Not tested** on servicelb), and make PostgreSQL accept only `scram-sha-256` passwords and prefer TLS.
    3. Add a NetworkPolicy in `<PG_NAMESPACE>` that allows 5432 only from the namespaces that need it. This limits pod traffic only; it does not replace 1 or 2.
    Whatever you do: strong passwords, and never use the `postgres` admin login for an application.
@@ -1192,7 +1259,7 @@ Useful commands: `kubectl -n configuration-test get events --sort-by=.lastTimest
 - That the API and UI images exist in a registry (no release tag has been pushed yet), and image pulls from GHCR, a private registry, or `k3s ctr images import`.
 - k3s checks (3.1 to 3.3): `+k3s` in the version, Traefik, whether NetworkPolicy is enforced. Also that kubelet probes pass through the policy on port 9090.
 - Traefik with the service: the Ingress objects, TLS, and the long-lived change stream (SSE) through Traefik.
-- TLS secrets (options A and B), cert-manager (option C), plain HTTP (D), LoadBalancer Service (E). Whether browsers allow the admin UI sign-in over plain HTTP (I expect not).
+- TLS secrets (options A and B), cert-manager (option C), plain HTTP (D), LoadBalancer Service (E). Whether browsers allow the admin UI sign-in over plain HTTP (expected not to).
 - A Keycloak with a private CA certificate. (The needed change in the pod is not in the manifests.)
 - PostgreSQL steps on **your** server: version, `pg_hba.conf` rules, `\password`, the `postgres` Service name and port, a possible NetworkPolicy in `<PG_NAMESPACE>`, a `postgres` login that needs a password.
 - `pg_dump`, `pg_restore`, the restore test, the real restore, and the `rotate-epoch` Job built with `sed` from the CronJob.

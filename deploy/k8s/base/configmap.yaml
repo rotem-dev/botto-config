@@ -1,5 +1,5 @@
-# Non-secret settings. ASSUMPTION: the backend binds these standard ASP.NET Core configuration keys
-# (double underscore = section separator). Overlays override Authority, Audience and poll interval.
+# Non-secret settings. The keys are bound by the backend (Auth/AuthOptions.cs, Runtime/Dispatcher.cs, Jobs/KeycloakRegistrySource.cs;
+# double underscore = section separator). Overlays override Authority, Audience and poll interval.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -18,5 +18,5 @@ data:
   KeycloakSync__MarkerAttribute: "configuration.application"
   KeycloakSync__PairApplicationAttribute: "configuration.application-client-id"
   KeycloakSync__PairOrganizationAttribute: "configuration.organization-id"
-  # Organization-derived authorization stays off until AC6 evidence exists (ADR-0002). Key name is an assumption.
+  # Organization-derived authorization stays off until AC6 evidence exists (ADR-0002). Key: AuthorizationOptions.OrganizationClaimsEnabled.
   Authorization__OrganizationClaimsEnabled: "false"

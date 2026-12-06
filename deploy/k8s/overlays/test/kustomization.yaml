@@ -67,6 +67,9 @@ patches:
       - op: replace
         path: /spec/tls/0/hosts/0
         value: REPLACE_API_HOST
+      - op: add
+        path: /metadata/annotations/traefik.ingress.kubernetes.io~1router.entrypoints
+        value: websecure   # HTTPS only, so tokens never travel over plain HTTP (guide, option D must remove this)
   - target: {kind: Ingress, name: configuration-admin-ui}
     patch: |-
       - op: replace
@@ -78,6 +81,10 @@ patches:
       - op: replace
         path: /spec/tls/0/hosts/0
         value: REPLACE_UI_HOST
+      - op: add
+        path: /metadata/annotations
+        value:
+          traefik.ingress.kubernetes.io/router.entrypoints: websecure   # HTTPS only (guide, option D must remove this)
   # Port 8080 of the API is reachable from the ingress controller: on k3s that is kube-system, not ingress-nginx.
   - target: {kind: NetworkPolicy, name: configuration-api}
     patch: |-

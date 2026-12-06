@@ -27,8 +27,8 @@ concurrency:
 
 jobs:
   pack:
-    # Forks never run the release.
-    if: github.event.repository.fork == false
+    # A real GitHub fork skips the release unless the variable ALLOW_FORK_RELEASE is 'true'.
+    if: github.event.repository.fork == false || vars.ALLOW_FORK_RELEASE == 'true'
     runs-on: ubuntu-latest   # Docker is preinstalled: required by Testcontainers (postgres:16)
     timeout-minutes: 40
     permissions:
@@ -59,11 +59,21 @@ jobs:
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "Package version: ${version}"
+      - name: PACKAGE_FEED must be empty, nugetorg, github or azure
+        if: github.event_name == 'push'
+        env:
+          FEED: ${{ vars.PACKAGE_FEED }}
+        run: |
+          feed="${FEED,,}"
+          case "$feed" in
+            ""|nugetorg|github|azure) ;;
+            *) echo "PACKAGE_FEED must be empty, nugetorg, github or azure." >&2; exit 1 ;;
+          esac
       - name: The tagged commit must be on main
         if: github.event_name == 'push'
         run: |
-          git fetch --no-tags origin main
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+          # fetch-depth 0 above gives the remote-tracking ref origin/main (no extra fetch, no credentials needed).
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "The tagged commit is not on main. Tag a commit that is on main." >&2
             exit 1
           fi
@@ -89,7 +99,7 @@ jobs:
 
   publish-nugetorg:
     if: >-
-      github.event_name == 'push' && github.event.repository.fork == false
+      github.event_name == 'push' && (github.event.repository.fork == false || vars.ALLOW_FORK_RELEASE == 'true')
       && (vars.PACKAGE_FEED == '' || vars.PACKAGE_FEED == 'nugetorg')
     needs: pack
     runs-on: ubuntu-latest
@@ -121,7 +131,7 @@ jobs:
 
   publish-github:
     if: >-
-      github.event_name == 'push' && github.event.repository.fork == false
+      github.event_name == 'push' && (github.event.repository.fork == false || vars.ALLOW_FORK_RELEASE == 'true')
       && vars.PACKAGE_FEED == 'github'
     needs: pack
     runs-on: ubuntu-latest
@@ -147,7 +157,7 @@ jobs:
 
   publish-azure:
     if: >-
-      github.event_name == 'push' && github.event.repository.fork == false
+      github.event_name == 'push' && (github.event.repository.fork == false || vars.ALLOW_FORK_RELEASE == 'true')
       && vars.PACKAGE_FEED == 'azure'
     needs: pack
     runs-on: ubuntu-latest
@@ -172,5 +182,7 @@ jobs:
             echo "The variable AZURE_ARTIFACTS_FEED_URL and the secret AZURE_ARTIFACTS_PAT must be set." >&2
             exit 1
           fi
-          dotnet nuget add source "$FEED_URL" --name azure --username azure-pipeline --password "$FEED_PAT" --store-password-in-clear-text
+          # The token is not written to any file or to the command line: NuGet reads it from this environment variable.
+          dotnet nuget add source "$FEED_URL" --name azure
+          export NuGetPackageSourceCredentials_azure="Username=az;Password=${FEED_PAT}"
           dotnet nuget push "packages/*.nupkg" --no-symbols --api-key AzureArtifacts --source azure --skip-duplicate

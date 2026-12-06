@@ -33,7 +33,7 @@ page, the page is named. Web pages change, so check them again before you act.
   (`0.2.0` to `0.2.1`) only fixes bugs. Say clearly in the changelog when something breaks.
 - `1.0.0` means "the public API is stable". After that, breaking changes need a new major number.
 - A **pre-release** has a dash, for example `0.3.0-rc.1`. NuGet shows it only to people who ask for pre-releases.
-- A version is final. nuget.org never lets you upload the same version twice, and you cannot delete a version (see section 4, step 8).
+- A version is final. nuget.org never lets you upload the same version twice, and you cannot delete a version (see section 4, step 9).
 - The **git tag** drives the version. The tag `v0.3.0` means package version `0.3.0`. The release workflow (`.github/workflows/release-nuget.yml`, name "Release NuGet") takes the
   tag, removes the `v`, and gives it to the build:
 
@@ -95,7 +95,30 @@ PowerShell. `<SCRATCH>` is any empty folder outside the repository.
    ```
 
    Create `nuget.config` in this `app` folder with the local folder `<SCRATCH>\pack` and nuget.org as sources. (The package's
-   dependencies come from nuget.org, so keep it.) Then:
+   dependencies come from nuget.org, so keep it.) Use this exact shape:
+
+   ```xml
+   <?xml version="1.0" encoding="utf-8"?>
+   <configuration>
+     <packageSources>
+       <clear />
+       <add key="local" value="<SCRATCH>\pack" />
+       <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+     </packageSources>
+     <packageSourceMapping>
+       <packageSource key="local">
+         <package pattern="<PACKAGE_ID>" />
+       </packageSource>
+       <packageSource key="nuget.org">
+         <package pattern="*" />
+       </packageSource>
+     </packageSourceMapping>
+   </configuration>
+   ```
+
+   `<clear />` removes every other source. The `packageSourceMapping` block is **not optional**. It makes the id `<PACKAGE_ID>` come
+   **only** from the local folder, and everything else from nuget.org. This matters because the id `ConfigurationService.Client` is
+   owned by someone else on nuget.org (section 2). Without the mapping, NuGet may restore their package instead of yours. Then:
 
    ```powershell
    dotnet add package <PACKAGE_ID> --version 0.2.0
@@ -203,7 +226,7 @@ company. Facts below are from https://docs.github.com/en/packages/working-with-a
 2. **Link the package to the repository.** The csproj `RepositoryUrl` must be the address of the company repository, for example
    `https://github.com/<OWNER>/<REPO>`. GitHub then connects the package to the repository and uses the repository's permissions. The owner
    in the URL must match `<OWNER>` of the feed. New packages are private by default.
-3. **Publish from GitHub Actions.** Set the repository variable `PACKAGE_FEED` to `github`. The job `publish-github` in
+3. **Publish from GitHub Actions.** (A real GitHub fork must also set `ALLOW_FORK_RELEASE` to `true`; a private copy needs nothing.) Set the repository variable `PACKAGE_FEED` to `github`. The job `publish-github` in
    `release-nuget.yml` then uses the built-in `GITHUB_TOKEN`. Only this job has `permissions: packages: write` (and `contents: read`).
    No stored secret is needed. The job pushes only the `.nupkg` (`--no-symbols`) to `https://nuget.pkg.github.com/<OWNER>/index.json`,
    where `<OWNER>` is the repository owner in lower case.
@@ -263,8 +286,8 @@ service. Check the current Microsoft pages (search "Azure Artifacts NuGet") befo
    (Azure Artifacts ignores the key value. The word is a required placeholder.)
 5. **Publish from GitHub Actions.** Create a personal access token in Azure DevOps (User settings, "Personal access tokens") with the scope
    **Packaging: Read & write**. Set an expiry. Store it as the GitHub secret `AZURE_ARTIFACTS_PAT`, and put the feed address (the `index.json` address from step 2) in the
-   repository variable `AZURE_ARTIFACTS_FEED_URL`. Set `PACKAGE_FEED` to `azure`. The job `publish-azure` in `release-nuget.yml` adds the
-   feed as a source with `dotnet nuget add source` and pushes the `.nupkg`. The token goes through an environment variable and is never printed.
+   repository variable `AZURE_ARTIFACTS_FEED_URL`. Set `PACKAGE_FEED` to `azure`. (A real GitHub fork must also set `ALLOW_FORK_RELEASE` to `true`.) The job `publish-azure` in `release-nuget.yml` adds the
+   feed as a source (without a password) and pushes the `.nupkg`. The token reaches NuGet only through the environment variable `NuGetPackageSourceCredentials_azure`. It is never printed and never written to a file or to the command line.
 6. **Consumers.**
    - Best: install the **Azure Artifacts Credential Provider** (a small helper). It asks you to sign in once in a browser. No token is stored.
    - Or: a `nuget.config` that reads a token from an environment variable (same shape as in Part 2, with the Azure feed address, any user name, and `%AZDO_PAT%` with scope **Packaging: Read**). Never commit the token.
@@ -297,6 +320,7 @@ service. Check the current Microsoft pages (search "Azure Artifacts NuGet") befo
    **package source mapping** (`<packageSourceMapping>`) so that each id comes from one named feed only.
 4. Keep the license text (MIT requires the notice to stay with the code). Keep `PackageLicenseExpression`.
 5. Set the variable `PACKAGE_FEED` to `github` or `azure` (and the matching settings in section 8) so that the workflow does not use nuget.org. Do not set `NUGET_API_KEY` in the company copy.
+   A private copy (not made with the Fork button) runs the release workflows as they are. A real GitHub fork also needs the variable `ALLOW_FORK_RELEASE` set to `true`.
 6. Remove or keep `.snupkg` according to the feed (see the table).
 7. Check that the tag rule still gives the version (`v1.2.3` gives `1.2.3`). Keep the changelog for the company copy.
 8. Create tokens with the least scope and an expiry. Write the renewal dates down. Store them only as secrets.
@@ -324,20 +348,30 @@ is not written in the workflows. It comes from `<PackageId>` in the csproj.
 | `NUGET_API_KEY` | secret | `nugetorg` | the nuget.org API key (section 4) |
 | `AZURE_ARTIFACTS_FEED_URL` | variable | `azure` | the feed `index.json` address (section 6) |
 | `AZURE_ARTIFACTS_PAT` | secret | `azure` | Azure DevOps token, scope Packaging read and write |
+| `ALLOW_FORK_RELEASE` | variable | a real GitHub fork | `true` lets the release workflows run in a real fork (see below) |
 | (none) | | `github` | uses the built-in `GITHUB_TOKEN` |
 
-The publish jobs run in the environment `nuget`. GitHub creates an environment with that name by itself the first time. You can
-also create it (Settings, Environments) and add a required reviewer. Then every publish waits for your approval. A fork never publishes
-(the jobs check that the repository is not a fork).
+The publish jobs run in the environment `nuget`. This environment is **required**: create it (Settings, Environments) and set
+(a) a required reviewer, so that every publish waits for your approval, and (b) a deployment rule "Selected branches and tags" with the
+tag rule `v*`, so that only version tags can publish. The image release workflow uses the same settings for its environment `images`.
+
+**Forks.** A real GitHub fork (made with the Fork button) skips the release workflows, so that a stray fork never publishes. A **private
+copy** that was not made with the Fork button works as it is. If a company really uses a fork, set the repository variable
+`ALLOW_FORK_RELEASE` to `true` in that fork. Also set `PACKAGE_FEED` there (Part 2 or Part 3), never nuget.org.
 
 **What you must do (one time)**
 
 1. Create the nuget.org account and turn on two-factor sign-in (section 4, step 1).
-2. Decide the package id (section 2) and change `<PackageId>` in the csproj, before the first tag.
+2. Decide the package id (section 2) and change `<PackageId>` in the csproj, before the first tag. **Hard check:** do not push the first
+   tag while `<PackageId>` is still `ConfigurationService.Client`. That id belongs to someone else on nuget.org, so the push would fail
+   (or a consumer could restore the wrong package).
 3. Create the nuget.org API key for that id (section 4, Way A).
 4. On GitHub add the secret `NUGET_API_KEY`.
-5. Optional: create the environment `nuget` with a required reviewer.
-6. Optional: set the variable `PACKAGE_FEED` (only needed for `github` or `azure`).
+5. Create the environments `nuget` and `images` (Settings, Environments). For each one add a required reviewer and the deployment
+   rule "Selected branches and tags" with the tag rule `v*`.
+6. Add a tag ruleset (Settings, Rules, Rulesets) that limits who may create tags matching `v*`, and turn on branch protection for `main`
+   (pull request and passing CI required). Both stop other people from starting a release.
+   Optional: set the variable `PACKAGE_FEED` (only needed for `github` or `azure`; allowed values: `nugetorg`, `github`, `azure`).
 7. Make sure the credential you use to push has the `workflow` scope. GitHub refuses a push that adds or changes files in
    `.github/workflows` without it. For a classic personal access token, tick `workflow`. A fine-grained token needs the
    "Workflows" permission with write access. (Not tested.)
