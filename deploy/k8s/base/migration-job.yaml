@@ -1,0 +1,45 @@
+# Forward-only migrations run BEFORE each rollout (never by API replicas). The MigrationRunner takes a
+# PostgreSQL advisory lock, so an accidental double run is safe. ASSUMPTION: entry point `--job migrate`.
+# Jobs are immutable: delete the previous Job before applying a new release (see deploy/README.md).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: configuration-migrate
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: configuration-migrate
+    spec:
+      restartPolicy: Never
+      serviceAccountName: configuration-api
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1654
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: migrate
+          image: configuration-api
+          args: ["--job", "migrate"]
+          envFrom:
+            - configMapRef: {name: configuration-api}
+          env:
+            - name: ConnectionStrings__Migrations
+              valueFrom:
+                secretKeyRef: {name: configuration-db, key: ConnectionStrings__Migrations}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}

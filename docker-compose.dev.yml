@@ -1,0 +1,122 @@
+# Local development only. Credentials below are dev-only placeholders, never reuse them elsewhere.
+# Start:  docker compose -f docker-compose.dev.yml up --build
+# Override any value with a local .env file (git-ignored) or shell environment variables.
+name: configuration-service-dev
+
+# Keycloak is not part of this compose file. One value for both sides: the API trusts this issuer and the admin UI signs in
+# to it, so they cannot disagree. Set DEV_KEYCLOAK_AUTHORITY (<address>/realms/<realm>) in .env or the shell; the default is
+# a Keycloak on this machine, port 8081, reachable by the browser and the containers as host.docker.internal.
+x-keycloak-authority: &keycloak-authority ${DEV_KEYCLOAK_AUTHORITY:-http://host.docker.internal:8081/realms/configuration-dev}
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: configuration
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${DEV_POSTGRES_PASSWORD:-dev-only-postgres-password}
+      CONFIG_API_PASSWORD: ${DEV_CONFIG_API_PASSWORD:-dev-only-api-password}
+      CONFIG_RETENTION_PASSWORD: ${DEV_CONFIG_RETENTION_PASSWORD:-dev-only-retention-password}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/db/00-create-roles.sh:/docker-entrypoint-initdb.d/00-create-roles.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d configuration"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # One-shot migration job (owner role). ASSUMPTION: the API image supports `--job migrate`
+  # (advisory-locked MigrationRunner); confirm with the backend entry point.
+  migrate:
+    build: .
+    command: ["--job", "migrate"]
+    environment:
+      ConnectionStrings__Migrations: Host=db;Port=5432;Database=configuration;Username=postgres;Password=${DEV_POSTGRES_PASSWORD:-dev-only-postgres-password}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  # Optional retention run (least-privilege role):
+  #   docker compose -f docker-compose.dev.yml --profile retention run --rm retention
+  retention:
+    profiles: ["retention"]
+    build: .
+    command: ["--job", "retention"]
+    environment:
+      ConnectionStrings__Retention: Host=db;Port=5432;Database=configuration;Username=configuration_retention;Password=${DEV_CONFIG_RETENTION_PASSWORD:-dev-only-retention-password}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
+  api:
+    build: .
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__Configuration: Host=db;Port=5432;Database=configuration;Username=configuration_api;Password=${DEV_CONFIG_API_PASSWORD:-dev-only-api-password}
+      Authentication__Authority: *keycloak-authority
+      Authentication__Audience: ${DEV_API_AUDIENCE:-configuration-api}
+      Authentication__RequireHttpsMetadata: "false"
+      Notifications__PollIntervalMs: "1000"
+      # Organization-derived pair-editor authorization (AC6). Off unless explicitly enabled for a test run
+      # (scripts/run-local-checks.ps1 -OrgClaimsEnabled sets DEV_ORG_CLAIMS_ENABLED=true).
+      Authorization__OrganizationClaimsEnabled: ${DEV_ORG_CLAIMS_ENABLED:-false}
+      # Operations listener: /health/*, /healthz, /readyz and /metrics answer only on 9090 (404 on 8080).
+      ASPNETCORE_HTTP_PORTS: "8080;9090"
+      Service__OperationsPort: "9090"
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:9090:9090"
+    # The aspnet image has no curl/wget and /bin/sh lacks /dev/tcp; bash /dev/tcp issues a plain HTTP request and checks for a 200 status line.
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9090 && printf 'GET /health/ready HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  # Admin UI as it will be served (ADR-0005): its own unprivileged nginx on one address with the API (/v1/admin/ is proxied), so no CORS.
+  # http://localhost:4200 is the only address the Keycloak client configuration-admin-ui allows. The Vite dev server uses the same
+  # port: run only one of the two ("docker compose -f docker-compose.dev.yml stop admin-ui" before "npm run dev").
+  # No secrets: the UI client is public. Details: web/admin-ui/README.md.
+  admin-ui:
+    build:
+      context: .
+      dockerfile: web/admin-ui/Dockerfile
+    environment:
+      # Must equal the name the API reports (Service__EnvironmentName, default dev); otherwise the UI warns.
+      UI_ENVIRONMENT_NAME: dev
+      UI_ENVIRONMENT_KIND: dev
+      # The browser signs in at this issuer (the container splits it into address and realm); its origin is also the only
+      # foreign origin in the Content-Security-Policy.
+      UI_KEYCLOAK_AUTHORITY: *keycloak-authority
+      UI_KEYCLOAK_CLIENT_ID: configuration-admin-ui
+      UI_API_UPSTREAM: api:8080
+    ports:
+      - "127.0.0.1:4200:8080"
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/ui-health"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 5s
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  pgdata:

@@ -1,0 +1,26 @@
+{
+  "items": [
+    {
+      "changeSetId": "0d9f3b70-6f0e-4c61-8b5a-3a1d2f6e9a10",
+      "revision": 40,
+      "createdUtc": "2026-11-01T10:00:00Z",
+      "kind": "edit",
+      "partiallyVisible": true,
+      "operations": [
+        {
+          "target": "value",
+          "definitionId": "7c4c2a68-8f0d-4b7a-9a43-6d3f0e2b1c55",
+          "name": "Billing.InvoiceDueDays",
+          "type": "number",
+          "op": "update",
+          "scope": { "kind": "pair", "tenantId": "5b0f6a3e-7c1d-4a43-9d51-0a6c1f8e2b10", "applicationId": "2c8d1e5f-3a4b-4c6d-9e7f-1a2b3c4d5e6f" },
+          "before": 50,
+          "after": 45
+        }
+      ],
+      "rollbackEligible": false,
+      "ineligibleReason": "not_permitted"
+    }
+  ],
+  "nextCursor": null
+}

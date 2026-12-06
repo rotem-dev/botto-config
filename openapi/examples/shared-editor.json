@@ -1,0 +1,1 @@
+{ "principalType": "sharedEditor", "environment": "dev", "capabilities": { "manageDefinitions": false, "manageSharedGrants": false, "manageRegistry": false, "editAnyScope": false, "rollback": true }, "pairs": [] }

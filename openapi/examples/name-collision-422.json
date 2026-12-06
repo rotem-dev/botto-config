@@ -1,0 +1,1 @@
+{ "type": "https://configuration.example/problems/validation", "title": "Validation failed", "status": 422, "errors": [ { "pointer": "/name", "code": "name_collision", "message": "The name collides with the existing key 'Mail' as a .NET configuration path ('.' and ':' are the same, case is ignored, and one name may not sit below another)." } ] }

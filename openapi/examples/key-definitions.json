@@ -1,0 +1,9 @@
+{
+  "items": [
+    { "id": "7c4c2a68-8f0d-4b7a-9a43-6d3f0e2b1c55", "name": "Billing.InvoiceDueDays", "type": "number", "validation": { "required": false, "nullable": false, "min": 1, "max": 120 }, "userEditable": true, "retired": false, "version": 7 },
+    { "id": "a07f5d9b-bc3a-4ead-8d76-9a6c3b5e4f88", "name": "Billing.Rules", "type": "json", "validation": { "required": false, "nullable": true, "jsonSchema": "{\"type\":\"object\",\"properties\":{\"rounding\":{\"enum\":[\"half-up\",\"half-even\"]}}}" }, "userEditable": true, "retired": false, "version": 41 },
+    { "id": "8d5d3b79-9a1e-4c8b-8b54-7e4a1f3c2d66", "name": "Features.NewCheckout", "type": "boolean", "validation": { "required": false, "nullable": false }, "userEditable": true, "retired": false, "version": 8 },
+    { "id": "9e6e4c8a-ab2f-4d9c-9c65-8f5b2a4d3e77", "name": "Mail.AllowedDomains", "type": "list", "elementType": "text", "validation": { "required": false, "nullable": false, "maxLength": 253 }, "userEditable": false, "retired": false, "version": 5 }
+  ],
+  "nextCursor": null
+}

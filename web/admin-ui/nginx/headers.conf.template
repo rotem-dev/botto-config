@@ -1,0 +1,8 @@
+# Security headers of every response nginx makes itself (ADR-0005 section 7). Included for the server and again in every
+# location with its own add_header, which replaces inherited ones. API responses under /v1/admin/ pass through with the
+# API's own headers. scripts/preview-prod.mjs reads the add_header lines of this file.
+add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'${UI_CSP_STYLE_HASHES}; img-src 'self' data:; connect-src 'self' ${UI_KEYCLOAK_ORIGIN}; form-action ${UI_KEYCLOAK_ORIGIN}; frame-ancestors 'none'; object-src 'none'; base-uri 'self'" always;
+add_header Referrer-Policy "no-referrer" always;
+add_header Cross-Origin-Opener-Policy "same-origin" always;
+add_header X-Content-Type-Options "nosniff" always;
+add_header Permissions-Policy "accelerometer=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), midi=(), payment=(), usb=()" always;

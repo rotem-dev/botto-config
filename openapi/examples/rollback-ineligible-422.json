@@ -1,0 +1,1 @@
+{ "type": "https://configuration.example/problems/ineligible", "title": "The change set cannot be rolled back.", "status": 422, "errors": [ { "pointer": "", "code": "ineligible", "message": "The change set cannot be rolled back." } ] }

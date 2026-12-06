@@ -1,0 +1,129 @@
+# Rendered by nginx/entrypoint.sh into /tmp/admin-ui/server.conf.
+
+# Access log without query strings (search terms and identifiers stay out of the log).
+map $request_uri $admin_ui_path {
+    "~^(?<path_only>[^?]*)" $path_only;
+}
+log_format admin_ui '$remote_addr [$time_local] "$request_method $admin_ui_path" $status $body_bytes_sent $request_time upstream=$upstream_status';
+
+upstream configuration_api {
+    zone configuration_api 64k;
+    # Re-resolved while running, so a recreated API container (new address) is found again.
+    resolver ${UI_DNS_RESOLVER} valid=10s;
+    server ${UI_API_UPSTREAM} resolve;
+    keepalive 8;
+}
+
+server {
+    listen 8080;
+    server_name _;
+    server_tokens off;
+    root /usr/share/nginx/html;
+    access_log /var/log/nginx/access.log admin_ui;
+
+    gzip on;
+    gzip_types text/css application/javascript application/json;
+
+    # Security headers of every response nginx makes itself: /ui-health, 404 and other error pages. A location with its
+    # own add_header replaces these, so those locations include the file again.
+    include /tmp/admin-ui/headers.conf;
+
+    # Container health. Says nothing about the API.
+    location = /ui-health {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # Per-environment settings, rendered at start. No secrets: the UI client is public.
+    location = /config.json {
+        root /tmp/admin-ui/www;
+        include /tmp/admin-ui/headers.conf;
+        add_header Cache-Control "no-cache, no-store" always;
+    }
+
+    location = /index.html {
+        include /tmp/admin-ui/headers.conf;
+        add_header Cache-Control "no-cache, no-store" always;
+    }
+
+    location = /color-mode.js {
+        include /tmp/admin-ui/headers.conf;
+        add_header Cache-Control "no-cache" always;
+    }
+
+    # File names carry a content hash. A missing file is a 404, never index.html, and a 404 is not cached for a year.
+    location /assets/ {
+        try_files $uri =404;
+        include /tmp/admin-ui/headers.conf;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+    }
+
+    # SPA fallback: every other path is a route of the application.
+    location / {
+        try_files $uri /index.html;
+        include /tmp/admin-ui/headers.conf;
+        add_header Cache-Control "no-cache, no-store" always;
+    }
+
+    # Same origin as the UI, so no CORS. Only the admin API, which is all the UI calls (ADR-0005 section 7).
+    # With a URI in proxy_pass the API receives the path as nginx matched it (decoded, "." and ".." resolved, then
+    # escaped again), so an encoded path cannot match here and mean another route at the API.
+    location /v1/admin/ {
+        proxy_pass http://configuration_api/v1/admin/;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # An API that is gone is reported quickly (nginx's default is 60 s). Only connecting is limited, not the answer.
+        proxy_connect_timeout 5s;
+        # Above the API's own 1 MiB limit, so the API answers an oversized body with its problem details.
+        client_max_body_size 2m;
+        gzip off;
+        # Status, headers and body of the API pass through unchanged. An empty value adds nothing, but any add_header here
+        # stops the server's security headers from being added a second time to the API's responses.
+        add_header X-Admin-Ui-Proxy "";
+        # Errors made by nginx itself (the API's own statuses are not intercepted) get the security headers.
+        error_page 413 = @request_too_large;
+        error_page 500 = @proxy_error;
+        error_page 502 = @bad_gateway;
+        error_page 504 = @gateway_timeout;
+        # nginx writes the full request line, query included, into its upstream messages (levels "warn" and "error").
+        # They are switched off here; the access log keeps the status, the upstream status and the path without the query.
+        error_log /var/log/nginx/error.log crit;
+    }
+
+    # Every other API path is not available through this address (runtime API, change stream, anything new).
+    location = /v1 { return 404; }
+    location = /v1/admin { return 404; }
+    location /v1/ { return 404; }
+
+    location @request_too_large {
+        include /tmp/admin-ui/headers.conf;
+        add_header Cache-Control "no-store" always;
+        default_type text/plain;
+        return 413 "Request too large\n";
+    }
+
+    location @proxy_error {
+        include /tmp/admin-ui/headers.conf;
+        add_header Cache-Control "no-store" always;
+        default_type text/plain;
+        return 500 "Internal error\n";
+    }
+
+    location @bad_gateway {
+        include /tmp/admin-ui/headers.conf;
+        add_header Cache-Control "no-store" always;
+        default_type text/plain;
+        return 502 "The API is not reachable\n";
+    }
+
+    location @gateway_timeout {
+        include /tmp/admin-ui/headers.conf;
+        add_header Cache-Control "no-store" always;
+        default_type text/plain;
+        return 504 "The API did not answer in time\n";
+    }
+}

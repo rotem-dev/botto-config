@@ -1,0 +1,20 @@
+# Non-secret settings. ASSUMPTION: the backend binds these standard ASP.NET Core configuration keys
+# (double underscore = section separator). Overlays override Authority, Audience and poll interval.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: configuration-api
+data:
+  # Do not set ASPNETCORE_URLS: it takes precedence over ASPNETCORE_HTTP_PORTS and the image no longer sets it.
+  ASPNETCORE_HTTP_PORTS: "8080;9090"
+  Service__OperationsPort: "9090"
+  Authentication__Authority: "https://keycloak.example.invalid/realms/REPLACE_ME"
+  Authentication__Audience: "configuration-api"
+  Notifications__PollIntervalMs: "1000"
+  # Registry sync CronJob. Authority falls back to Authentication__Authority. Client secret: configuration-keycloak-sync Secret.
+  KeycloakSync__ClientId: "REPLACE_ME-configuration-registry-sync"
+  KeycloakSync__MarkerAttribute: "configuration.application"
+  KeycloakSync__PairApplicationAttribute: "configuration.application-client-id"
+  KeycloakSync__PairOrganizationAttribute: "configuration.organization-id"
+  # Organization-derived authorization stays off until AC6 evidence exists (ADR-0002). Key name is an assumption.
+  Authorization__OrganizationClaimsEnabled: "false"

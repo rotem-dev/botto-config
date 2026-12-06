@@ -1,0 +1,15 @@
+# Used for web/admin-ui/Dockerfile only (context: repository root). Everything is left out except what the UI build reads.
+*
+!web/admin-ui
+!openapi/examples
+web/admin-ui/node_modules
+web/admin-ui/dist
+# Local runtime config of the developer; the image renders its own at start.
+web/admin-ui/public/config.json
+web/admin-ui/test-results
+web/admin-ui/playwright-report
+web/admin-ui/e2e-local-artifacts
+**/.env
+**/.env.*
+**/*.log
+**/*.tsbuildinfo

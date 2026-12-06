@@ -1,0 +1,56 @@
+# ConfigurationService.Client
+
+.NET 10 client for Configuration Service. It loads the settings of an application-tenant pair at startup, exposes them through
+`IConfiguration` and `IOptionsMonitor<T>`, and keeps them current while the application runs. Changes normally arrive within five
+seconds of being saved.
+
+**The full manual is [docs/manual/client-manual.md](../../docs/manual/client-manual.md)** (in the Configuration Service repository). It
+covers installation, one pair and several pairs, typed options, the name rules, health checks, metrics, logging, outages,
+revocation, secret reload, startup failure and troubleshooting. This page is only a short start.
+
+## Install
+
+The package is distributed as a local package file for now.
+
+```
+dotnet pack src/ConfigurationService.Client -c Release -o local-results/packages
+```
+
+Add that folder as a package source in your `NuGet.config`, then:
+
+```
+dotnet add package ConfigurationService.Client --version 0.2.0
+```
+
+## Register one pair
+
+```csharp
+using ConfigurationService.Client;
+
+var builder = WebApplication.CreateBuilder(args);       // or Host.CreateApplicationBuilder(args)
+
+// Sources that supply the options below (environment, user secrets, a vault) must be added before this line.
+builder.AddConfigurationService();                      // reads the section "ConfigurationService"
+
+builder.Services.Configure<BillingOptions>(builder.Configuration.GetSection("Billing"));
+var app = builder.Build();
+```
+
+```json
+{
+  "ConfigurationService": {
+    "ApiBaseUrl": "https://configuration.example.com",
+    "Authority": "https://keycloak.example.com/auth/realms/my-realm",
+    "ClientId": "billing-acme",
+    "Scope": "configuration-api"
+  }
+}
+```
+
+Do not put the client secret in `appsettings.json`. Supply it through a configuration source, for example the environment variable
+`ConfigurationService__ClientSecret`. A secret that must change while the application runs needs a source that reloads (not an
+environment variable); see the manual, section "Rotating the client secret".
+
+Read the settings with `IOptionsMonitor<T>` (and `OnChange`) to see updates. Several tenants in one host use
+`AddConfigurationServicePair`. If the service cannot be reached at startup, the application does not start
+(`ConfigurationServiceClientException`). While running, the last values stay in use during an outage.

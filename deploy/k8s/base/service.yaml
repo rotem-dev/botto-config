@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: configuration-api
+spec:
+  selector:
+    app.kubernetes.io/name: configuration-api
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+  # No sessionAffinity: SSE clients may reconnect to any replica (ADR-0003).

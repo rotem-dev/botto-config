@@ -1,0 +1,1 @@
+{ "revision": { "epoch": "5f0c2f0e-6a52-4a3c-9f55-0d2c1b0a7e11", "number": 42 }, "values": [ { "key": "Feature.Checkout.Enabled", "type": "boolean", "value": true }, { "key": "Http.TimeoutSeconds", "type": "number", "value": 30 }, { "key": "Mail.AllowedDomains", "type": "list", "value": ["example.com", "example.org"] } ] }

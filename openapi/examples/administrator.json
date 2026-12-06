@@ -1,0 +1,1 @@
+{ "principalType": "administrator", "environment": "dev", "capabilities": { "manageDefinitions": true, "manageSharedGrants": true, "manageRegistry": true, "editAnyScope": true, "rollback": true }, "pairs": null }

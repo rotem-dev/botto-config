@@ -1,0 +1,1 @@
+{ "type": "https://configuration.example/problems/validation", "title": "Validation failed", "status": 422, "errors": [ { "pointer": "/operations/0/value", "code": "out_of_range", "message": "Value must be between 1 and 120.", "index": 0 } ] }

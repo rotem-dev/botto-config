@@ -1,0 +1,52 @@
+# Daily retention (deletes change sets older than 2 years). ASSUMPTION: entry point `--job retention` in the same
+# image. Uses the least-privilege configuration_retention role. The job also holds a single-run lock (IJobLock),
+# so concurrencyPolicy Forbid is belt and braces.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: configuration-retention
+spec:
+  schedule: "17 2 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 3600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: configuration-retention
+        spec:
+          restartPolicy: Never
+          serviceAccountName: configuration-api
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1654
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: retention
+              image: configuration-api
+              args: ["--job", "retention"]
+              envFrom:
+                - configMapRef: {name: configuration-api}
+              env:
+                - name: ConnectionStrings__Retention
+                  valueFrom:
+                    secretKeyRef: {name: configuration-db, key: ConnectionStrings__Retention}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+              resources:
+                requests: {cpu: 50m, memory: 128Mi}
+                limits: {cpu: 500m, memory: 256Mi}
+              volumeMounts:
+                - {name: tmp, mountPath: /tmp}
+          volumes:
+            - name: tmp
+              emptyDir: {sizeLimit: 64Mi}

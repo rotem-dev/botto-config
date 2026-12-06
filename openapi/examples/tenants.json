@@ -1,0 +1,4 @@
+{ "items": [
+  { "id": "5b0f6a3e-7c1d-4a43-9d51-0a6c1f8e2b10", "alias": "acme", "displayName": "Acme Corp", "active": true },
+  { "id": "6c1a7b4f-8d2e-4b54-8e62-1b7d2a9f3c21", "alias": "beta", "displayName": "Beta Ltd", "active": true }
+] }

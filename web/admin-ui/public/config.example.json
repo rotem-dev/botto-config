@@ -1,0 +1,7 @@
+{
+  "environmentName": "dev",
+  "environmentKind": "dev",
+  "keycloakUrl": "https://keycloak.example.com/auth",
+  "realm": "configuration-dev",
+  "clientId": "configuration-admin-ui"
+}

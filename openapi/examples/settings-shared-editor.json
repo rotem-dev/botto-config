@@ -1,0 +1,21 @@
+{
+  "items": [
+    {
+      "definitionId": "8d5d3b79-9a1e-4c8b-8b54-7e4a1f3c2d66", "name": "Features.NewCheckout", "type": "boolean",
+      "validation": { "required": false, "nullable": false }, "userEditable": true,
+      "effective": null,
+      "scopes": [
+        { "scope": { "kind": "application", "applicationId": "2c8d1e5f-3a4b-4c6d-9e7f-1a2b3c4d5e6f" }, "value": true, "version": 44, "actions": ["update", "delete"] }
+      ],
+      "creatableScopes": []
+    },
+    {
+      "definitionId": "a07f5d9b-bc3a-4ead-8d76-9a6c3b5e4f88", "name": "Billing.Rules", "type": "json",
+      "validation": { "required": false, "nullable": true, "jsonSchema": "{\"type\":\"object\",\"properties\":{\"rounding\":{\"enum\":[\"half-up\",\"half-even\"]}}}" }, "userEditable": true,
+      "effective": null,
+      "scopes": [],
+      "creatableScopes": [ { "kind": "tenant", "tenantId": "6c1a7b4f-8d2e-4b54-8e62-1b7d2a9f3c21" } ]
+    }
+  ],
+  "nextCursor": null
+}

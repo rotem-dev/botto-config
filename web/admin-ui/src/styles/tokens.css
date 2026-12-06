@@ -1,0 +1,65 @@
+/*
+ * Semantic color tokens (ADR-0005 "Color mode"): one light and one dark set, as RGB channels.
+ * Components use only these. src/theme/contrast.test.ts checks the AA ratios of both sets.
+ */
+:root {
+  --color-canvas: 247 248 250;
+  --color-surface: 255 255 255;
+  --color-surface-muted: 240 242 245;
+  --color-text: 23 28 36;
+  --color-text-muted: 74 83 98;
+  --color-border: 214 219 227;
+  --color-border-control: 112 122 138;
+  --color-accent: 29 78 216;
+  --color-on-accent: 255 255 255;
+  --color-link: 29 78 216;
+  --color-focus: 29 78 216;
+  --color-overlay: 15 18 24;
+  --color-danger: 169 27 27;
+  --color-danger-surface: 254 242 242;
+  --color-warning: 133 60 14;
+  --color-warning-surface: 255 249 230;
+  --color-success: 21 98 50;
+  --color-success-surface: 238 251 243;
+  --color-scope-pair: 109 40 217;
+  --color-scope-tenant: 15 105 98;
+  --color-scope-application: 146 84 6;
+  --color-scope-global: 71 85 105;
+  --color-env-development: 82 87 98;
+  --color-on-env-development: 255 255 255;
+  --color-env-test: 252 206 79;
+  --color-on-env-test: 28 22 5;
+  --color-env-production: 176 24 24;
+  --color-on-env-production: 255 255 255;
+}
+
+:root.dark {
+  --color-canvas: 19 22 27;
+  --color-surface: 28 32 39;
+  --color-surface-muted: 39 44 53;
+  --color-text: 230 233 238;
+  --color-text-muted: 172 180 192;
+  --color-border: 60 67 79;
+  --color-border-control: 128 138 154;
+  --color-accent: 134 173 255;
+  --color-on-accent: 13 19 33;
+  --color-link: 150 185 255;
+  --color-focus: 156 190 255;
+  --color-overlay: 0 0 0;
+  --color-danger: 250 170 170;
+  --color-danger-surface: 61 31 33;
+  --color-warning: 244 205 128;
+  --color-warning-surface: 57 45 23;
+  --color-success: 141 226 170;
+  --color-success-surface: 25 52 39;
+  --color-scope-pair: 194 178 245;
+  --color-scope-tenant: 118 205 193;
+  --color-scope-application: 222 184 112;
+  --color-scope-global: 170 182 200;
+  --color-env-development: 92 98 112;
+  --color-on-env-development: 255 255 255;
+  --color-env-test: 214 170 72;
+  --color-on-env-test: 24 19 6;
+  --color-env-production: 160 45 45;
+  --color-on-env-production: 255 255 255;
+}

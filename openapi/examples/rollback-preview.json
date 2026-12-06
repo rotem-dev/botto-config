@@ -1,0 +1,11 @@
+{
+  "mode": "preview", "sourceChangeSetId": "1e0a4c81-7a1f-4d72-9c6b-4b2e3a7f0b21", "rollbackMode": "group", "eligible": true,
+  "items": [
+    { "definitionId": "7c4c2a68-8f0d-4b7a-9a43-6d3f0e2b1c55", "name": "Billing.InvoiceDueDays", "type": "number",
+      "scope": { "kind": "pair", "tenantId": "5b0f6a3e-7c1d-4a43-9d51-0a6c1f8e2b10", "applicationId": "2c8d1e5f-3a4b-4c6d-9e7f-1a2b3c4d5e6f" }, "action": "update",
+      "current": { "exists": true, "value": 75, "version": 46 }, "restored": { "exists": true, "value": 45 } },
+    { "definitionId": "8d5d3b79-9a1e-4c8b-8b54-7e4a1f3c2d66", "name": "Features.NewCheckout", "type": "boolean",
+      "scope": { "kind": "application", "applicationId": "2c8d1e5f-3a4b-4c6d-9e7f-1a2b3c4d5e6f" }, "action": "delete",
+      "current": { "exists": true, "value": true, "version": 44 }, "restored": { "exists": false } }
+  ]
+}

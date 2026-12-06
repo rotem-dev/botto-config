@@ -1,0 +1,85 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: configuration-api
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: configuration-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: configuration-api
+      annotations:
+        prometheus.io/scrape: "true"      # /metrics answers only on the operations port
+        prometheus.io/port: "9090"
+        prometheus.io/path: /metrics
+    spec:
+      serviceAccountName: configuration-api
+      automountServiceAccountToken: false
+      # Long enough for the preStop delay plus draining SSE streams (ADR-0003).
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1654
+        runAsGroup: 1654
+        seccompProfile: {type: RuntimeDefault}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: configuration-api
+      containers:
+        - name: api
+          image: configuration-api   # overlay sets registry/name/tag (kustomize images)
+          ports:
+            - name: http
+              containerPort: 8080
+            # Operations listener: /health/*, /healthz, /readyz, /metrics only (404 on 8080). Not in the Service or Ingress.
+            - name: ops
+              containerPort: 9090
+          envFrom:
+            - configMapRef: {name: configuration-api}
+          env:
+            - name: ConnectionStrings__Configuration
+              valueFrom:
+                secretKeyRef: {name: configuration-db, key: ConnectionStrings__Configuration}
+          # /health/live (process only) and /health/ready (repository connectivity and a recent dispatcher poll,
+          # ADR-0003) answer only on the operations port.
+          startupProbe:
+            httpGet: {path: /health/live, port: ops}
+            periodSeconds: 3
+            failureThreshold: 20
+          readinessProbe:
+            httpGet: {path: /health/ready, port: ops}
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: {path: /health/live, port: ops}
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              # Let endpoint removal propagate before SIGTERM starts draining SSE streams.
+              sleep: {seconds: 10}
+          resources:
+            requests: {cpu: 100m, memory: 192Mi}
+            limits: {cpu: "1", memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}

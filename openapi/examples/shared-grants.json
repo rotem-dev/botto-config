@@ -1,0 +1,10 @@
+{
+  "items": [
+    { "id": "6d5f91d6-cf6e-41c7-8a0b-9a7d8fce5a76", "definitionId": "8d5d3b79-9a1e-4c8b-8b54-7e4a1f3c2d66", "scope": { "kind": "application", "applicationId": "2c8d1e5f-3a4b-4c6d-9e7f-1a2b3c4d5e6f" },
+      "role": { "type": "client", "clientId": "shared-editors", "name": "global-config-editor" } },
+    { "id": "7e60a2e7-d07f-42d8-9b1c-ab8e90df6b87", "definitionId": "a07f5d9b-bc3a-4ead-8d76-9a6c3b5e4f88", "scope": { "kind": "tenant", "tenantId": "6c1a7b4f-8d2e-4b54-8e62-1b7d2a9f3c21" },
+      "role": { "type": "client", "clientId": "shared-editors", "name": "global-config-editor" } },
+    { "id": "8f71b3f8-e180-43e9-8c2d-bc9fa1e07c98", "definitionId": "7c4c2a68-8f0d-4b7a-9a43-6d3f0e2b1c55", "scope": { "kind": "global" },
+      "role": { "type": "realm", "clientId": null, "name": "billing-operators" } }
+  ]
+}

@@ -1,0 +1,60 @@
+{
+  "items": [
+    {
+      "definitionId": "7c4c2a68-8f0d-4b7a-9a43-6d3f0e2b1c55", "name": "Billing.InvoiceDueDays", "type": "number",
+      "validation": { "required": false, "nullable": false, "min": 1, "max": 120 }, "userEditable": true,
+      "effective": { "value": 60, "sourceScope": "pair" },
+      "fallback": { "value": 45, "sourceScope": "tenant" },
+      "scopes": [
+        { "scope": { "kind": "pair", "tenantId": "5b0f6a3e-7c1d-4a43-9d51-0a6c1f8e2b10", "applicationId": "2c8d1e5f-3a4b-4c6d-9e7f-1a2b3c4d5e6f" }, "value": 60, "version": 44, "actions": ["update", "delete"] },
+        { "scope": { "kind": "tenant", "tenantId": "5b0f6a3e-7c1d-4a43-9d51-0a6c1f8e2b10" }, "value": 45, "version": 20, "actions": ["update", "delete"] },
+        { "scope": { "kind": "global" }, "value": 30, "version": 12, "actions": ["update", "delete"] }
+      ],
+      "creatableScopes": [ { "kind": "application", "applicationId": "2c8d1e5f-3a4b-4c6d-9e7f-1a2b3c4d5e6f" } ]
+    },
+    {
+      "definitionId": "a07f5d9b-bc3a-4ead-8d76-9a6c3b5e4f88", "name": "Billing.Rules", "type": "json",
+      "validation": { "required": false, "nullable": true, "jsonSchema": "{\"type\":\"object\",\"properties\":{\"rounding\":{\"enum\":[\"half-up\",\"half-even\"]}}}" }, "userEditable": true,
+      "effective": { "value": { "rounding": "half-up" }, "sourceScope": "global" },
+      "fallback": { "value": { "rounding": "half-up" }, "sourceScope": "global" },
+      "scopes": [
+        { "scope": { "kind": "global" }, "value": { "rounding": "half-up" }, "version": 42, "actions": ["update", "delete"] }
+      ],
+      "creatableScopes": [
+        { "kind": "pair", "tenantId": "5b0f6a3e-7c1d-4a43-9d51-0a6c1f8e2b10", "applicationId": "2c8d1e5f-3a4b-4c6d-9e7f-1a2b3c4d5e6f" },
+        { "kind": "tenant", "tenantId": "5b0f6a3e-7c1d-4a43-9d51-0a6c1f8e2b10" },
+        { "kind": "application", "applicationId": "2c8d1e5f-3a4b-4c6d-9e7f-1a2b3c4d5e6f" }
+      ]
+    },
+    {
+      "definitionId": "8d5d3b79-9a1e-4c8b-8b54-7e4a1f3c2d66", "name": "Features.NewCheckout", "type": "boolean",
+      "validation": { "required": false, "nullable": false }, "userEditable": true,
+      "effective": { "value": true, "sourceScope": "application" },
+      "fallback": { "value": true, "sourceScope": "application" },
+      "scopes": [
+        { "scope": { "kind": "application", "applicationId": "2c8d1e5f-3a4b-4c6d-9e7f-1a2b3c4d5e6f" }, "value": true, "version": 44, "actions": ["update", "delete"] }
+      ],
+      "creatableScopes": [
+        { "kind": "pair", "tenantId": "5b0f6a3e-7c1d-4a43-9d51-0a6c1f8e2b10", "applicationId": "2c8d1e5f-3a4b-4c6d-9e7f-1a2b3c4d5e6f" },
+        { "kind": "tenant", "tenantId": "5b0f6a3e-7c1d-4a43-9d51-0a6c1f8e2b10" },
+        { "kind": "global" }
+      ]
+    },
+    {
+      "definitionId": "9e6e4c8a-ab2f-4d9c-9c65-8f5b2a4d3e77", "name": "Mail.AllowedDomains", "type": "list", "elementType": "text",
+      "validation": { "required": false, "nullable": false, "maxLength": 253 }, "userEditable": false,
+      "effective": { "value": ["example.com", "example.org"], "sourceScope": "global" },
+      "fallback": { "value": ["example.com", "example.org"], "sourceScope": "global" },
+      "scopes": [
+        { "scope": { "kind": "global" }, "value": ["example.com", "example.org"], "version": 43, "actions": ["update", "delete"] }
+      ],
+      "creatableScopes": [
+        { "kind": "pair", "tenantId": "5b0f6a3e-7c1d-4a43-9d51-0a6c1f8e2b10", "applicationId": "2c8d1e5f-3a4b-4c6d-9e7f-1a2b3c4d5e6f" },
+        { "kind": "tenant", "tenantId": "5b0f6a3e-7c1d-4a43-9d51-0a6c1f8e2b10" },
+        { "kind": "application", "applicationId": "2c8d1e5f-3a4b-4c6d-9e7f-1a2b3c4d5e6f" }
+      ]
+    }
+  ],
+  "nextCursor": null,
+  "total": 4
+}

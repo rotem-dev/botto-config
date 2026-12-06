@@ -1,0 +1,56 @@
+# Keycloak -> registry sync (ADR-0002). Entry point `--job registry-sync`. Uses the API DB role
+# (ConnectionStrings__Configuration) and a read-only Keycloak service-account client; the client secret comes from the
+# configuration-keycloak-sync Secret. KeycloakSync__Authority falls back to Authentication__Authority when unset.
+# The job also holds a DB single-run lock, so concurrencyPolicy Forbid is belt and braces.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: configuration-registry-sync
+spec:
+  schedule: "*/5 * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 120
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 240
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: configuration-registry-sync
+        spec:
+          restartPolicy: Never
+          serviceAccountName: configuration-api
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1654
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: registry-sync
+              image: configuration-api
+              args: ["--job", "registry-sync"]
+              envFrom:
+                - configMapRef: {name: configuration-api}
+              env:
+                - name: ConnectionStrings__Configuration
+                  valueFrom:
+                    secretKeyRef: {name: configuration-db, key: ConnectionStrings__Configuration}
+                - name: KeycloakSync__ClientSecret
+                  valueFrom:
+                    secretKeyRef: {name: configuration-keycloak-sync, key: KeycloakSync__ClientSecret}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+              resources:
+                requests: {cpu: 50m, memory: 128Mi}
+                limits: {cpu: 500m, memory: 256Mi}
+              volumeMounts:
+                - {name: tmp, mountPath: /tmp}
+          volumes:
+            - name: tmp
+              emptyDir: {sizeLimit: 64Mi}

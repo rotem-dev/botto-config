@@ -1,0 +1,31 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: configuration-dev
+resources:
+  - ../../base
+images:
+  - name: configuration-api
+    newName: registry.example.invalid/configuration-api
+    newTag: REPLACE_WITH_RELEASE_TAG
+configMapGenerator:
+  - name: configuration-api
+    behavior: merge
+    literals:
+      - Authentication__Authority=https://keycloak-dev.example.invalid/realms/configuration-dev
+      - Authentication__Audience=configuration-api
+      - Notifications__PollIntervalMs=1000
+      - KeycloakSync__ClientId=configuration-registry-sync-dev
+patches:
+  - target: {kind: Ingress, name: configuration-api}
+    patch: |-
+      - op: replace
+        path: /spec/rules/0/host
+        value: configuration-dev.example.invalid
+      - op: replace
+        path: /spec/tls/0/hosts/0
+        value: configuration-dev.example.invalid
+  - target: {kind: Deployment, name: configuration-api}
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 2

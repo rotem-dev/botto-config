@@ -1,0 +1,1189 @@
+openapi: 3.1.0
+info:
+  title: Configuration API
+  version: 1.0.0
+  description: >
+    Contract-first source of truth for the Configuration API (ADR-0001..0003, docs/decisions/openapi-outline.md).
+    The API integration tests check that the implemented /v1 routes equal the operations declared here.
+    Examples live in openapi/examples/.
+
+
+    Conventions: JSON only (SSE on one route); bearer JWT; cursor pagination (limit, cursor), totals only for administrators;
+    ids are uuids, key names are labels; timestamps are UTC ISO 8601. Errors are RFC 9457 problem details with errors[].
+    Messages describe only the caller's own input and visible constraints; hidden keys, other tenants and other values are never disclosed.
+    Every /v1/admin/* response, success and error alike, carries `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`
+    (ADR-0005: responses carry configuration values and must not be kept by browsers or shared caches).
+    A very long query string (for example many repeated definitionId values with other long parameters) can be refused by the web server,
+    or by a proxy in front of it, with 414 before it reaches the API; such an answer is not problem details and carries none of these headers.
+
+
+    Admin UI additions (ADR-0005, accepted 2026-12-04; all additive, no existing field, status or rule changes): `pairs` on /v1/admin/me;
+    `fallback` and context-independent `creatableScopes` plus a `definitionId` filter on /v1/admin/settings; `tenantId` and `applicationId`
+    filters on /v1/admin/history; `name` and `type` on history operations and rollback preview items.
+
+
+    Principal classes (ADR-0002): runtime = consumer service account of exactly one (tenant, application) pair;
+    admin = platform administrator, pair editor or shared editor (capabilities drive the UI); administrator-only routes say so.
+    Every authenticated route returns 401 for a missing/invalid/expired token (WWW-Authenticate) and 403 for a valid token without
+    permission for the route class (missing API scope included). Not visible and not existing are both 404 on lookups.
+
+
+    Registry (ADR-0002 Q1, owner decision: Keycloak sync is the default source, admin-managed fallback A supported): administrators maintain tenants, applications and consumer service accounts under
+    /v1/admin/registry/ (administrator-only routes; mutations need If-Match with the entry version, 428 without it, 409 for stale versions and
+    duplicates, 422 with field-level errors). Every change is audited (/v1/admin/registry/changes) and takes effect for authorization immediately; open
+    streams of a deactivated consumer end promptly. Entries carry a source (manual or sync): the Keycloak sync never overwrites or deactivates
+    manual entries, and any manual edit adopts a sync entry.
+servers:
+  - url: /
+security:
+  - bearer: []
+paths:
+  /v1/runtime/configuration:
+    get:
+      operationId: getRuntimeConfiguration
+      summary: Effective snapshot for the pair derived from the consumer token.
+      description: >
+        Consumer principal only. The pair comes from the token's service account, never from the request.
+        Revision and values come from one consistent read. ETag is the weak form of the revision; the revision is global, so an
+        unrelated commit gives a 200 with equal effective content (clients compare content and do not fire callbacks).
+      parameters:
+        - { name: If-None-Match, in: header, schema: { type: string } }
+      responses:
+        '200':
+          description: Snapshot (see examples/consumer-snapshot.json).
+          headers: { ETag: { schema: { type: string }, description: 'W/"{epoch}.{number}"' } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Snapshot' }
+        '304': { description: Unchanged since the revision in If-None-Match. }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /v1/runtime/changes:
+    get:
+      operationId: streamRuntimeChanges
+      summary: Server-Sent Events with revision-only invalidations (ADR-0003).
+      description: >
+        Consumer principal only. On connect the current revision is sent immediately (a client that missed events needs no replay),
+        then one event per affected change, coalesced to the latest revision. Event payload is the revision only: no keys, values or tenant
+        metadata. A comment heartbeat is sent every 15 s. The server closes the stream when the token expires, when the service account is
+        deactivated (re-checked every 60 s) or on shutdown; clients reconnect with a fresh token, then do a conditional GET.
+        Delivery is at-least-once and idempotent: duplicates, gaps and out-of-order events are resolved by comparing revisions.
+      responses:
+        '200':
+          description: >
+            text/event-stream. Frames look like `id: {epoch}.{number}`, `event: revision`, `data: {"epoch":"...","number":42}`.
+          content:
+            text/event-stream:
+              schema: { type: string }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+  /v1/admin/me:
+    get:
+      operationId: getMe
+      summary: Principal type, environment name, coarse capabilities and the caller's own pairs.
+      description: >
+        `pairs` lists the application-tenant pairs the caller may edit at pair scope (the caller's own assignment, resolved from the token
+        exactly as for authorization: active tenant, active application and an active consumer service account for the pair). It is null for
+        administrators, which means every combination of tenant and application (see capabilities.editAnyScope); it is an empty array for a
+        caller with shared grants only. Shared grants are not listed here: their keys and scopes appear through /v1/admin/settings.
+      responses:
+        '200':
+          description: See examples/administrator.json, pair-editor.json and shared-editor.json.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Me' } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+  /v1/admin/tenants:
+    get:
+      operationId: listTenants
+      summary: Authorized tenants (selector).
+      responses:
+        '200':
+          description: Administrators see all tenants; other principals only tenants they may edit in.
+          content: { application/json: { schema: { $ref: '#/components/schemas/TenantList' } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+  /v1/admin/applications:
+    get:
+      operationId: listApplications
+      summary: Authorized applications (selector). Infrastructure and consumer clients are never listed.
+      responses:
+        '200':
+          description: Enrolled logical applications visible to the caller.
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApplicationList' } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+  /v1/admin/registry/sync-status:
+    get:
+      operationId: getRegistrySyncStatus
+      summary: Read-only status of the Keycloak registry sync (Q1 B). Administrators only.
+      description: >
+        Read-only status of the Keycloak sync, the default registry source (the admin-managed registry under /v1/admin/registry/ is the manual fallback A).
+        The sync never overwrites or deactivates manual entries (source=manual; report-only); entries it could not apply because of a manual entry are listed in lastRun.conflictDetails.
+      responses:
+        '200':
+          description: Last run (null before the first run) and registry counts.
+          content: { application/json: { schema: { $ref: '#/components/schemas/SyncStatus' } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+  /v1/admin/settings:
+    get:
+      operationId: listSettings
+      summary: Authorized keys with their scoped values, effective value and available actions.
+      description: >
+        Search, filtering, paging and totals run inside the authorized set, so hidden keys cannot be inferred. `total` is returned to
+        administrators only. When both tenantId and applicationId are given, `effective` (value and source scope label, Q5 A) and
+        `fallback` (the value the pair would use without its pair-scope value, ADR-0005) are computed for that pair if the caller may see
+        the effective value of that pair (administrators, and pair editors for their own pairs); otherwise `effective` is null and
+        `fallback` is omitted. `creatableScopes` is returned for every context (see Setting.creatableScopes).
+        This is a filtered list, not a lookup: 404 (unknown tenantId or applicationId) is returned to administrators only. A non-administrator
+        who names an unknown or a foreign tenant gets 200 with no tenant or pair data and `effective` null; values and creatable scopes from
+        shared grants that do not depend on the tenant (global, application) may still be listed (creatable scopes only while the
+        application they name is active).
+      parameters:
+        - { name: tenantId, in: query, schema: { type: string, format: uuid } }
+        - { name: applicationId, in: query, schema: { type: string, format: uuid } }
+        - name: definitionId
+          in: query
+          description: >
+            Optional, repeatable (definitionId=a&definitionId=b, at most 100). Keeps only these keys, inside the authorized set and combined
+            with the other filters (AND). An unknown, retired or hidden id is simply absent from the result, for every caller (filter, not
+            lookup; no 404). Used to reload single keys after a save or a 409.
+          style: form
+          explode: true
+          schema: { type: array, maxItems: 100, items: { type: string, format: uuid } }
+        - name: scope
+          in: query
+          description: >
+            Narrows `scopes` only: it does not change which keys are listed, and `creatableScopes`, `effective` and `fallback` are computed
+            over all visible values of the context.
+          schema: { $ref: '#/components/schemas/ScopeKind' }
+        - { name: search, in: query, description: Case-insensitive part of the key name., schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Authorized settings.
+          content: { application/json: { schema: { $ref: '#/components/schemas/SettingList' } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem', description: 'Administrators only: unknown tenantId or applicationId. Non-administrators get 200 (see the operation description).' }
+  /v1/admin/change-sets:
+    post:
+      operationId: createChangeSet
+      summary: Validate, authorize and commit a batch atomically.
+      description: >
+        Evaluation order: authenticate (401), route class (403), per-operation authorization (403, operation index only; the same answer for a
+        forbidden key and for a key unknown to a non-administrator), body validity (400), expected versions (409), validation (422), commit.
+        Zero changes on any failure. Administrators get 422 for unknown keys. Pair editors may create/edit/remove pair-scope values of
+        user-editable keys of their pairs; shared editors only at their granted key and scope (Q3 B).
+      parameters:
+        - { name: Idempotency-Key, in: header, description: "Optional retry safety (replayed per replica for 10 minutes). Bound to the request body: reusing a key with a different body is 422 idempotency_key_reuse.", schema: { type: string, maxLength: 200 } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ChangeSetRequest' } } }
+      responses:
+        '201':
+          description: Committed atomically at one revision.
+          content: { application/json: { schema: { $ref: '#/components/schemas/ChangeSetResult' } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /v1/admin/history:
+    get:
+      operationId: listHistory
+      summary: Permitted history entries, newest first, with rollback eligibility.
+      description: >
+        Only change sets with at least one visible operation are listed, each with only its visible operations. A change set that also contains
+        hidden operations is flagged partiallyVisible, is not rollback-eligible and carries a generic reason (Q6 A); no counts, names or values of hidden operations are disclosed.
+        Filters select change sets: a change set is listed when at least one of its visible operations matches every given filter; it is then
+        shown with all its visible operations (as for definitionId today). Filters run inside the visibility predicate, so paging and the
+        cursor stay correct and hidden operations never make a change set match. Every visible operation carries the key `name` and `type`.
+      parameters:
+        - { name: definitionId, in: query, schema: { type: string, format: uuid } }
+        - { name: scope, in: query, schema: { $ref: '#/components/schemas/ScopeKind' } }
+        - name: tenantId
+          in: query
+          description: >
+            Optional (ADR-0005). Matches value operations whose scope applies to this tenant: a tenantId equal to it or no tenantId (global and
+            application-wide), the same rule as /v1/admin/settings. Definition and grant operations never match. Combine with scope=pair or
+            scope=tenant to see only that tenant's own rows. A filter, not a lookup: an unknown or foreign tenant gives 200 (possibly empty) for every caller.
+          schema: { type: string, format: uuid }
+        - name: applicationId
+          in: query
+          description: >
+            Optional (ADR-0005). Matches value operations whose scope applies to this application: an applicationId equal to it or no
+            applicationId (global and tenant-wide). With tenantId as well, this is exactly the four-rung ladder of the pair. Same filter rules as tenantId.
+          schema: { type: string, format: uuid }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Permitted entries (see examples/history-partial.json).
+          content: { application/json: { schema: { $ref: '#/components/schemas/HistoryPage' } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+  /v1/admin/rollbacks:
+    post:
+      operationId: rollback
+      summary: Preview or commit the restoration of one key or all members of a change set.
+      description: >
+        Preview has zero side effects and returns the planned operations (current and restored value, versions). Commit requires the previewed
+        versions (Q7 B: allowed after later edits) and creates a new change set; any unauthorized, invalid, stale or ineligible member fails the whole request.
+        A change set with no visible operation (or that does not exist) is 404. For non-administrators a partially visible or otherwise
+        ineligible change set gives one generic 422 `ineligible` without indexes. The restored values are validated against the current definitions
+        before the writer lock is taken (and re-checked under it only if a definition changed). When a schema evaluation runs out of time, administrators get
+        422 `validation_timeout` (retryable, not an eligibility verdict); non-administrators keep the generic `ineligible`.
+        Preview items carry the key `name` and `type` (ADR-0005); a successful preview only ever lists operations the caller may see.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/RollbackRequest' } } }
+      responses:
+        '200':
+          description: Preview (mode=preview) or committed rollback (mode=commit).
+          content: { application/json: { schema: { $ref: '#/components/schemas/RollbackResult' } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+  /v1/admin/key-definitions:
+    get:
+      operationId: listKeyDefinitions
+      summary: Key definitions (administrators only).
+      parameters:
+        - { name: includeRetired, in: query, schema: { type: boolean, default: false } }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Definitions ordered by name.
+          content: { application/json: { schema: { $ref: '#/components/schemas/DefinitionList' } } }
+        '400': { $ref: '#/components/responses/Problem' }   # invalid_limit, invalid_parameter
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+    post:
+      operationId: createKeyDefinition
+      summary: Create a key definition (administrators only). Names are unique (case-insensitive) and never reused.
+      description: >
+        Names are also unique as .NET configuration paths (ADR-0004): every '.' counts as ':' and case is ignored. After that mapping a new
+        name may not equal an existing name and may not be a path prefix of one or have one as its path prefix (for example Mail vs Mail.From),
+        whatever the types, and retired definitions count. The same name in another case is 409 `name_taken`; any other such collision is 422
+        `name_collision` with pointer /name (see examples/name-collision-422.json). A name with an empty segment ('..', '.:', '::', a trailing
+        '.' or ':') is 422 `invalid_name`.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/DefinitionInput' } } }
+      responses:
+        '201':
+          description: Created. ETag carries the version; Location the resource.
+          headers: { ETag: { schema: { type: string } }, Location: { schema: { type: string } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/Definition' } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+  /v1/admin/key-definitions/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getKeyDefinition
+      summary: One key definition (administrators only).
+      responses:
+        '200':
+          description: Definition; ETag carries the version.
+          headers: { ETag: { schema: { type: string } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/Definition' } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+    put:
+      operationId: updateKeyDefinition
+      summary: Update type, validation or editability (name is immutable). If-Match required.
+      description: >
+        Q8 A - rejected with 422 `values_invalid` (and the count of failing stored values) unless every stored value still passes (for type json
+        this includes the property-name rule, see Snapshot). The name is immutable, so an update never gives `name_collision`; the path rule
+        does not depend on the type, so a type change cannot create a collision.
+      parameters:
+        - { name: If-Match, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/DefinitionInput' } } }
+      responses:
+        '200':
+          description: Updated.
+          headers: { ETag: { schema: { type: string } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/Definition' } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '428': { $ref: '#/components/responses/Problem' }
+  /v1/admin/key-definitions/{id}:retire:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: retireKeyDefinition
+      summary: 'Retire a definition (Q10 A: soft; name reserved, values and history kept). If-Match required.'
+      parameters:
+        - { name: If-Match, in: header, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Retired.
+          headers: { ETag: { schema: { type: string } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/Definition' } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '428': { $ref: '#/components/responses/Problem' }
+  /v1/admin/shared-grants:
+    get:
+      operationId: listSharedGrants
+      summary: Shared grants (administrators only).
+      description: >
+        Without definitionId every grant is returned. The admin UI builds its "roles already used" suggestions from this list (distinct
+        role type, clientId and name), so no separate role endpoint exists (ADR-0005; Keycloak roles are typed by hand).
+      parameters:
+        - { name: definitionId, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Grants.
+          content: { application/json: { schema: { $ref: '#/components/schemas/GrantList' } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+    post:
+      operationId: createSharedGrant
+      summary: Grant a role edit rights on exactly one key at one shared scope (administrators only; audited).
+      description: >
+        Scope is limited to tenant-wide, application-wide or global. The key must carry the user-editable marker for the grant to take effect (Q2 B).
+        A grant takes effect on the grantee's next request.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/GrantInput' } } }
+      responses:
+        '201':
+          description: Created.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Grant' } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+  /v1/admin/shared-grants/{id}:
+    delete:
+      operationId: deleteSharedGrant
+      summary: Remove a grant (administrators only; audited).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Deleted. }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+  /v1/admin/registry/tenants:
+    get:
+      operationId: listRegistryTenants
+      summary: List registry tenant entries (administrators only).
+      parameters:
+        - { name: active, in: query, schema: { type: boolean }, description: 'Omit for all entries; true or false filters by state.' }
+      responses:
+        '200':
+          description: Entries ordered by their natural label.
+          content: { application/json: { schema: { $ref: '#/components/schemas/RegistryTenantList' } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+    post:
+      operationId: createRegistryTenant
+      summary: Register a tenant (administrators only; audited). The new entry is manual.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/RegistryTenantInput' } } }
+      responses:
+        '201':
+          description: Created and active. ETag carries the version; Location the resource.
+          headers: { ETag: { schema: { type: string } }, Location: { schema: { type: string } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/RegistryTenant' } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+  /v1/admin/registry/tenants/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getRegistryTenant
+      summary: One registry tenant entry (administrators only).
+      responses:
+        '200':
+          description: The entry; ETag carries the version.
+          headers: { ETag: { schema: { type: string } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/RegistryTenant' } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+    put:
+      operationId: updateRegistryTenant
+      summary: Update a registry tenant entry (administrators only; audited). If-Match required. The entry becomes manual.
+      parameters:
+        - { name: If-Match, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/RegistryTenantInput' } } }
+      responses:
+        '200':
+          description: Updated (or unchanged when nothing differs and the entry was already manual). ETag carries the version.
+          headers: { ETag: { schema: { type: string } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/RegistryTenant' } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '428': { $ref: '#/components/responses/Problem' }
+  /v1/admin/registry/tenants/{id}:deactivate:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: deactivateRegistryTenant
+      summary: Deactivate a registry tenant entry (administrators only; audited). If-Match required. Takes effect on the next request; open streams end promptly.
+      parameters:
+        - { name: If-Match, in: header, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Deactivated (idempotent when already inactive). The entry becomes manual, so the sync will not reactivate it.
+          headers: { ETag: { schema: { type: string } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/RegistryTenant' } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '428': { $ref: '#/components/responses/Problem' }
+  /v1/admin/registry/tenants/{id}:activate:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: activateRegistryTenant
+      summary: Reactivate a registry tenant entry (administrators only; audited). If-Match required.
+      parameters:
+        - { name: If-Match, in: header, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Activated (idempotent when already active). The entry becomes manual.
+          headers: { ETag: { schema: { type: string } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/RegistryTenant' } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '428': { $ref: '#/components/responses/Problem' }
+  /v1/admin/registry/applications:
+    get:
+      operationId: listRegistryApplications
+      summary: List registry application entries (administrators only).
+      parameters:
+        - { name: active, in: query, schema: { type: boolean }, description: 'Omit for all entries; true or false filters by state.' }
+      responses:
+        '200':
+          description: Entries ordered by their natural label.
+          content: { application/json: { schema: { $ref: '#/components/schemas/RegistryApplicationList' } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+    post:
+      operationId: createRegistryApplication
+      summary: Register a application (administrators only; audited). The new entry is manual.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/RegistryApplicationInput' } } }
+      responses:
+        '201':
+          description: Created and active. ETag carries the version; Location the resource.
+          headers: { ETag: { schema: { type: string } }, Location: { schema: { type: string } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/RegistryApplication' } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+  /v1/admin/registry/applications/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getRegistryApplication
+      summary: One registry application entry (administrators only).
+      responses:
+        '200':
+          description: The entry; ETag carries the version.
+          headers: { ETag: { schema: { type: string } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/RegistryApplication' } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+    put:
+      operationId: updateRegistryApplication
+      summary: Update a registry application entry (administrators only; audited). If-Match required. The entry becomes manual.
+      parameters:
+        - { name: If-Match, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/RegistryApplicationInput' } } }
+      responses:
+        '200':
+          description: Updated (or unchanged when nothing differs and the entry was already manual). ETag carries the version.
+          headers: { ETag: { schema: { type: string } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/RegistryApplication' } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '428': { $ref: '#/components/responses/Problem' }
+  /v1/admin/registry/applications/{id}:deactivate:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: deactivateRegistryApplication
+      summary: Deactivate a registry application entry (administrators only; audited). If-Match required. Takes effect on the next request; open streams end promptly.
+      parameters:
+        - { name: If-Match, in: header, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Deactivated (idempotent when already inactive). The entry becomes manual, so the sync will not reactivate it.
+          headers: { ETag: { schema: { type: string } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/RegistryApplication' } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '428': { $ref: '#/components/responses/Problem' }
+  /v1/admin/registry/applications/{id}:activate:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: activateRegistryApplication
+      summary: Reactivate a registry application entry (administrators only; audited). If-Match required.
+      parameters:
+        - { name: If-Match, in: header, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Activated (idempotent when already active). The entry becomes manual.
+          headers: { ETag: { schema: { type: string } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/RegistryApplication' } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '428': { $ref: '#/components/responses/Problem' }
+  /v1/admin/registry/service-accounts:
+    get:
+      operationId: listRegistryServiceAccounts
+      summary: List registry consumer service account entries (administrators only).
+      parameters:
+        - { name: active, in: query, schema: { type: boolean }, description: 'Omit for all entries; true or false filters by state.' }
+        - { name: applicationId, in: query, schema: { type: string, format: uuid } }
+        - { name: tenantId, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Entries ordered by their natural label.
+          content: { application/json: { schema: { $ref: '#/components/schemas/RegistryServiceAccountList' } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+    post:
+      operationId: createRegistryServiceAccount
+      summary: Register a consumer service account (administrators only; audited). The new entry is manual.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/RegistryServiceAccountInput' } } }
+      responses:
+        '201':
+          description: Created and active. ETag carries the version; Location the resource.
+          headers: { ETag: { schema: { type: string } }, Location: { schema: { type: string } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/RegistryServiceAccount' } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+  /v1/admin/registry/service-accounts/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getRegistryServiceAccount
+      summary: One registry consumer service account entry (administrators only).
+      responses:
+        '200':
+          description: The entry; ETag carries the version.
+          headers: { ETag: { schema: { type: string } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/RegistryServiceAccount' } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+    put:
+      operationId: updateRegistryServiceAccount
+      summary: Update a registry consumer service account entry (administrators only; audited). If-Match required. The entry becomes manual.
+      parameters:
+        - { name: If-Match, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/RegistryServiceAccountInput' } } }
+      responses:
+        '200':
+          description: Updated (or unchanged when nothing differs and the entry was already manual). ETag carries the version.
+          headers: { ETag: { schema: { type: string } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/RegistryServiceAccount' } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '428': { $ref: '#/components/responses/Problem' }
+  /v1/admin/registry/service-accounts/{id}:deactivate:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: deactivateRegistryServiceAccount
+      summary: Deactivate a registry consumer service account entry (administrators only; audited). If-Match required. Takes effect on the next request; open streams end promptly.
+      parameters:
+        - { name: If-Match, in: header, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Deactivated (idempotent when already inactive). The entry becomes manual, so the sync will not reactivate it.
+          headers: { ETag: { schema: { type: string } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/RegistryServiceAccount' } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '428': { $ref: '#/components/responses/Problem' }
+  /v1/admin/registry/service-accounts/{id}:activate:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: activateRegistryServiceAccount
+      summary: Reactivate a registry consumer service account entry (administrators only; audited). If-Match required.
+      parameters:
+        - { name: If-Match, in: header, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Activated (idempotent when already active). The entry becomes manual.
+          headers: { ETag: { schema: { type: string } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/RegistryServiceAccount' } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '428': { $ref: '#/components/responses/Problem' }
+  /v1/admin/registry/changes:
+    get:
+      operationId: listRegistryChanges
+      summary: Immutable audit of registry changes, newest first (administrators only).
+      description: Who (actor), when (UTC), which entry, the operation and before/after of identifiers and labels. Sync runs appear with the actor `system:registry-sync`. No secrets or configuration values.
+      parameters:
+        - { name: entityType, in: query, schema: { type: string, enum: [tenant, application, serviceAccount] } }
+        - { name: entityId, in: query, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: A page of changes.
+          content: { application/json: { schema: { $ref: '#/components/schemas/RegistryChangeList' } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, bearerFormat: JWT }
+  responses:
+    Problem:
+      description: RFC 9457 problem details with errors[] (application/problem+json). 401 carries WWW-Authenticate; 503 carries Retry-After. A query or header parameter that cannot be bound (not a GUID or number, an empty value for an optional GUID such as tenantId=, the text null) is 400 with errors[0].code invalid_parameter (the raw value is not echoed); a route id that is not a GUID matches no route and is 404.
+      content:
+        application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
+  schemas:
+    ScopeKind: { type: string, enum: [pair, tenant, application, global] }
+    ValueType: { type: string, enum: [text, number, boolean, list, json] }
+    Scope:
+      type: object
+      required: [kind]
+      description: pair needs tenantId and applicationId; tenant needs tenantId; application needs applicationId; global needs neither.
+      properties:
+        kind: { $ref: '#/components/schemas/ScopeKind' }
+        tenantId: { type: [string, 'null'], format: uuid }
+        applicationId: { type: [string, 'null'], format: uuid }
+    Revision:
+      type: object
+      description: Opaque to clients, compared for equality or order within one epoch (the epoch changes if the database is restored).
+      required: [epoch, number]
+      properties: { epoch: { type: string, format: uuid }, number: { type: integer, format: int64 } }
+    Snapshot:
+      type: object
+      description: >
+        Key names never collide as .NET configuration paths ('.' counts as ':', case ignored, no name is a path prefix of another; ADR-0004).
+        Objects inside json values have no empty property name, no property name containing ':' and no two property names that differ only
+        by case. A change set with such a value is 422 `invalid_property_name` (pointer to the object); a rollback that would restore one is
+        refused like any other restored value that fails the current rules (generic 422 `ineligible`).
+      required: [revision, values]
+      properties:
+        revision: { $ref: '#/components/schemas/Revision' }
+        values:
+          type: array
+          description: Keys with no applicable value are absent (not null).
+          items:
+            type: object
+            required: [key, type, value]
+            properties:
+              key: { type: string }
+              type: { $ref: '#/components/schemas/ValueType' }
+              value: {}
+    Me:
+      type: object
+      required: [principalType, environment, capabilities, pairs]
+      properties:
+        principalType: { type: string, enum: [administrator, pairEditor, sharedEditor] }
+        environment: { type: string }
+        capabilities:
+          type: object
+          properties:
+            manageDefinitions: { type: boolean }
+            manageSharedGrants: { type: boolean }
+            manageRegistry: { type: boolean }
+            editAnyScope: { type: boolean }
+            rollback: { type: boolean, description: A hint only (always true); per-entry rollbackEligible and the preview decide. }
+        pairs:
+          type: [array, 'null']
+          description: >
+            ADR-0005. The caller's own editable application-tenant pairs, ordered by tenant then application id. null for administrators
+            (every combination); empty for a shared editor without pairs. principalType is a label only: a caller with pairs and shared grants is pairEditor.
+          items: { $ref: '#/components/schemas/PairRef' }
+    PairRef:
+      type: object
+      required: [tenantId, applicationId]
+      properties:
+        tenantId: { type: string, format: uuid }
+        applicationId: { type: string, format: uuid }
+    TenantList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, alias, displayName, active]
+            properties: { id: { type: string, format: uuid }, alias: { type: string }, displayName: { type: string }, active: { type: boolean } }
+    ApplicationList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, name, displayName, active]
+            properties: { id: { type: string, format: uuid }, name: { type: string }, displayName: { type: string }, active: { type: boolean } }
+    SyncStatus:
+      type: object
+      properties:
+        source: { type: string }
+        lastRun:
+          type: [object, 'null']
+          properties:
+            startedUtc: { type: string, format: date-time }
+            finishedUtc: { type: string, format: date-time }
+            succeeded: { type: boolean }
+            tenants: { type: integer }
+            applications: { type: integer }
+            serviceAccounts: { type: integer }
+            deactivated: { type: integer }
+            errorCode: { type: [string, 'null'] }
+            conflicts: { type: integer, description: "Sync entries not applied because a manual registry entry takes precedence." }
+            conflictDetails:
+              type: array
+              description: Identifiers only (organization id or client id) with a reason code; at most 100.
+              items:
+                type: object
+                properties: { entityType: { type: string }, identifier: { type: string }, reason: { type: string } }
+        registry:
+          type: object
+          properties:
+            tenants: { type: integer }
+            applications: { type: integer }
+            serviceAccounts: { type: integer }
+            inactiveTenants: { type: integer }
+            inactiveApplications: { type: integer }
+            inactiveServiceAccounts: { type: integer }
+            manualTenants: { type: integer }
+            manualApplications: { type: integer }
+            manualServiceAccounts: { type: integer }
+    RegistrySource:
+      type: string
+      enum: [manual, sync]
+      description: manual entries are owned by administrators; the Keycloak sync never overwrites or deactivates them. Any manual edit adopts a sync entry.
+    RegistryTenant:
+      type: object
+      required: [id, keycloakOrgId, alias, displayName, active, source, version]
+      properties:
+        id: { type: string, format: uuid }
+        keycloakOrgId: { type: string, format: uuid, description: 'Keycloak organization id; the stable identity, immutable.' }
+        alias: { type: string, maxLength: 128 }
+        displayName: { type: string, maxLength: 200 }
+        active: { type: boolean }
+        source: { $ref: '#/components/schemas/RegistrySource' }
+        version: { type: integer, format: int64, description: 'The configuration revision of the last change; sent back as If-Match.' }
+    RegistryTenantInput:
+      type: object
+      description: Create requires keycloakOrgId and alias. On update keycloakOrgId may be omitted or must equal the stored id (422 immutable_field otherwise). displayName defaults to the alias.
+      properties:
+        keycloakOrgId: { type: string, format: uuid }
+        alias: { type: string, minLength: 1, maxLength: 128, description: 'No whitespace or control characters; unique among tenants.' }
+        displayName: { type: string, minLength: 1, maxLength: 200 }
+    RegistryTenantList:
+      type: object
+      required: [items]
+      properties: { items: { type: array, items: { $ref: '#/components/schemas/RegistryTenant' } } }
+    RegistryApplication:
+      type: object
+      required: [id, clientId, displayName, active, source, version]
+      properties:
+        id: { type: string, format: uuid }
+        clientId: { type: string, maxLength: 255, description: 'The logical application client id (stable identity, immutable).' }
+        displayName: { type: string, maxLength: 200 }
+        active: { type: boolean }
+        source: { $ref: '#/components/schemas/RegistrySource' }
+        version: { type: integer, format: int64 }
+    RegistryApplicationInput:
+      type: object
+      description: Create requires clientId. On update clientId may be omitted or must equal the stored id (422 immutable_field otherwise). displayName defaults to the client id (create) or stays (update).
+      properties:
+        clientId: { type: string, minLength: 1, maxLength: 255, description: 'No whitespace or control characters; unique among applications.' }
+        displayName: { type: string, minLength: 1, maxLength: 200 }
+    RegistryApplicationList:
+      type: object
+      required: [items]
+      properties: { items: { type: array, items: { $ref: '#/components/schemas/RegistryApplication' } } }
+    RegistryServiceAccount:
+      type: object
+      required: [id, clientId, applicationId, tenantId, active, source, version]
+      properties:
+        id: { type: string, format: uuid }
+        clientId: { type: string, maxLength: 255, description: 'The Keycloak service-account client id carried by the consumer token (immutable).' }
+        applicationId: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        active: { type: boolean }
+        source: { $ref: '#/components/schemas/RegistrySource' }
+        version: { type: integer, format: int64 }
+    RegistryServiceAccountInput:
+      type: object
+      description: >
+        Create requires clientId, applicationId and tenantId (both must exist and be active; one active account per application-tenant pair, otherwise 409 pair_taken).
+        On update clientId may be omitted or must equal the stored id; applicationId and tenantId rebind the account (omitted keeps the current value).
+      properties:
+        clientId: { type: string, minLength: 1, maxLength: 255, description: 'No whitespace or control characters; unique among service accounts.' }
+        applicationId: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+    RegistryServiceAccountList:
+      type: object
+      required: [items]
+      properties: { items: { type: array, items: { $ref: '#/components/schemas/RegistryServiceAccount' } } }
+    RegistryChange:
+      type: object
+      required: [id, revision, entityType, entityId, op, actor, createdUtc, source]
+      properties:
+        id: { type: integer, format: int64 }
+        revision: { type: integer, format: int64 }
+        entityType: { type: string, enum: [tenant, application, serviceAccount] }
+        entityId: { type: string, format: uuid }
+        op: { type: string, enum: [create, update, deactivate, activate] }
+        actor:
+          type: object
+          properties: { sub: { type: string }, display: { type: string } }
+        createdUtc: { type: string, format: date-time }
+        source: { $ref: '#/components/schemas/RegistrySource' }
+        before: { type: [object, 'null'], description: 'The entry before the change (identifiers and labels only); null on create.' }
+        after: { type: [object, 'null'] }
+    RegistryChangeList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/RegistryChange' } }
+        nextCursor: { type: [string, 'null'] }
+    Validation:
+      type: object
+      description: Per-type rules. jsonSchema is JSON Schema 2020-12 as text, local $ref only (Q4).
+      properties:
+        required: { type: boolean }
+        nullable: { type: boolean }
+        min: { type: number }
+        max: { type: number }
+        minLength: { type: integer }
+        maxLength: { type: integer }
+        allowedChoices: { type: array, items: {} }
+        jsonSchema: { type: string }
+    DefinitionInput:
+      type: object
+      required: [name, type]
+      properties:
+        name: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_\-]*([.:][A-Za-z0-9_\-]+)*$', maxLength: 200, description: "Immutable after creation. Segments separated by '.' or ':' are not empty; must not collide as a .NET configuration path (see createKeyDefinition)." }
+        type: { $ref: '#/components/schemas/ValueType' }
+        elementType: { type: string, enum: [text, number, boolean], description: Lists only. }
+        validation: { $ref: '#/components/schemas/Validation' }
+        userEditable: { type: boolean }
+    Definition:
+      allOf:
+        - $ref: '#/components/schemas/DefinitionInput'
+        - type: object
+          required: [id, retired, version]
+          properties:
+            id: { type: string, format: uuid }
+            retired: { type: boolean }
+            version: { type: integer, format: int64, description: Also the ETag. }
+    DefinitionList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Definition' } }
+        nextCursor: { type: [string, 'null'] }
+    Setting:
+      type: object
+      properties:
+        definitionId: { type: string, format: uuid }
+        name: { type: string }
+        type: { $ref: '#/components/schemas/ValueType' }
+        elementType: { type: string }
+        validation: { $ref: '#/components/schemas/Validation' }
+        userEditable: { type: boolean }
+        effective:
+          type: [object, 'null']
+          properties: { value: {}, sourceScope: { $ref: '#/components/schemas/ScopeKind' } }
+        fallback:
+          type: [object, 'null']
+          description: >
+            ADR-0005 (owner answer Q6 A, 2026-12-04). The value the pair named by tenantId and applicationId would use if its pair-scope value
+            did not exist: the best of tenant-wide, application-wide and global, ignoring the pair rung. The UI shows it before a pair-scope
+            value is removed ("Acme / Billing will use 30 from tenant-wide"). Same disclosure rule as `effective` (Q5 A): present only when both
+            tenantId and applicationId are given and the caller may see the effective value of that pair (administrators; pair editors for
+            their own pairs); omitted otherwise, so shared editors and foreign pairs never get it. null means no lower scope has a value (the
+            key would be absent from the snapshot). A stored JSON null is { value: null, sourceScope: ... }. It equals `effective` whenever
+            the effective source is not pair.
+          required: [value, sourceScope]
+          properties:
+            value: {}
+            sourceScope: { type: string, enum: [tenant, application, global] }
+        scopes:
+          type: array
+          items:
+            type: object
+            properties:
+              scope: { $ref: '#/components/schemas/Scope' }
+              value: {}
+              version: { type: integer, format: int64 }
+              actions:
+                type: array
+                description: >
+                  What the caller may do with this value now: both actions when the caller may edit at the scope and every tenant and
+                  application the scope names is active, otherwise empty. A value stored at a scope of an inactive tenant or application
+                  is still listed, for every caller it is visible to, but a change set there is refused with 400 `unknown_scope`, so no
+                  action is offered (administrators and shared grants included). The actions return when the entry is active again.
+                items: { type: string, enum: [update, delete] }
+        creatableScopes:
+          type: array
+          description: >
+            Scopes where the caller may create a value of this key now. Returned for every context (ADR-0005). Candidates by context:
+            tenantId and applicationId: pair, tenant, application, global; tenantId only: tenant, global; applicationId only: application,
+            global; neither: global plus every scope of the caller's own shared grants on this key. Each candidate is kept only when the caller
+            may edit there, every tenant and application the scope names is active (the same two rules as `actions`), and no value exists there
+            yet. A change set at a scope of an inactive or unknown tenant or application is refused with 400 `unknown_scope`, so such a scope
+            is never offered, to any caller (administrators and shared grants included). Ordered most specific first. Because a
+            non-administrator may edit only where it may see, "no value exists" never reveals a hidden value.
+          items: { $ref: '#/components/schemas/Scope' }
+    SettingList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Setting' } }
+        nextCursor: { type: [string, 'null'] }
+        total: { type: integer, description: Administrators only. }
+    ChangeSetRequest:
+      type: object
+      required: [operations]
+      properties:
+        note: { type: string }
+        operations:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [op, definitionId, scope]
+            properties:
+              op: { type: string, enum: [create, update, delete] }
+              definitionId: { type: string, format: uuid }
+              scope: { $ref: '#/components/schemas/Scope' }
+              value: { description: Required for create and update. A JSON null is a stored null (legal only for nullable keys). }
+              expectedVersion: { type: [integer, 'null'], format: int64, description: Row version; null/absent on create ("must not exist"). }
+    ChangeSetResult:
+      type: object
+      properties:
+        changeSetId: { type: string, format: uuid }
+        revision: { type: integer, format: int64 }
+        operations:
+          type: array
+          items:
+            type: object
+            properties:
+              definitionId: { type: string, format: uuid }
+              scope: { $ref: '#/components/schemas/Scope' }
+              op: { type: string }
+              version: { type: [integer, 'null'], format: int64, description: New row version (null after delete). }
+    HistoryPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              changeSetId: { type: string, format: uuid }
+              revision: { type: integer, format: int64 }
+              createdUtc: { type: string, format: date-time }
+              actor: { type: string, description: Omitted when partiallyVisible is true. }
+              kind: { type: string, enum: [edit, rollback] }
+              note: { type: string, description: Omitted when partiallyVisible is true (it may describe operations the caller cannot see). }
+              rollbackOfChangeSetId: { type: string, format: uuid }
+              partiallyVisible: { type: boolean }
+              operations:
+                type: array
+                description: Visible operations only.
+                items: { $ref: '#/components/schemas/HistoryOperation' }
+              rollbackEligible: { type: boolean, description: "A cheap hint (authorization and structure; the restored values are not re-validated against the current JSON Schema). Preview and commit of a rollback are authoritative." }
+              ineligibleReason: { type: [string, 'null'], enum: [not_permitted, not_eligible, null] }
+        nextCursor: { type: [string, 'null'] }
+    HistoryOperation:
+      type: object
+      description: One visible operation of a change set (named schema, no wire change apart from the ADR-0005 fields name and type).
+      properties:
+        target: { type: string, enum: [value, definition, grant], description: Non-value targets are visible to administrators only. }
+        definitionId: { type: string, format: uuid }
+        name: { type: string, description: 'ADR-0005. The key name. Present on every visible operation that has a definitionId; names are never reused, so a retired key keeps its name.' }
+        type: { $ref: '#/components/schemas/ValueType', description: "ADR-0005. The key's current type (a later definition update may have changed it; before and after are shown as stored)." }
+        op: { type: string }
+        scope: { $ref: '#/components/schemas/Scope' }
+        before: {}
+        after: {}
+    RollbackPreviewItem:
+      type: object
+      description: One planned restoration (preview only). Named schema; name and type are the ADR-0005 additions.
+      properties:
+        definitionId: { type: string, format: uuid }
+        name: { type: string, description: ADR-0005. The key name. }
+        type: { $ref: '#/components/schemas/ValueType', description: ADR-0005. The key's current type. }
+        scope: { $ref: '#/components/schemas/Scope' }
+        action: { type: string, enum: [none, create, update, delete] }
+        current: { type: object, properties: { exists: { type: boolean }, value: {}, version: { type: [integer, 'null'] } } }
+        restored: { type: object, properties: { exists: { type: boolean }, value: {} } }
+    RollbackRequest:
+      type: object
+      required: [mode, source]
+      properties:
+        mode: { type: string, enum: [preview, commit] }
+        source:
+          type: object
+          required: [changeSetId]
+          properties:
+            changeSetId: { type: string, format: uuid }
+            definitionId: { type: string, format: uuid, description: Restore only this key (key mode). }
+            scope: { $ref: '#/components/schemas/Scope' }
+        expectedVersions:
+          type: array
+          description: Required for commit - the current versions the preview reported (null = the value did not exist).
+          items:
+            type: object
+            required: [definitionId, scope]
+            properties:
+              definitionId: { type: string, format: uuid }
+              scope: { $ref: '#/components/schemas/Scope' }
+              version: { type: [integer, 'null'], format: int64 }
+    RollbackResult:
+      type: object
+      properties:
+        mode: { type: string, enum: [preview, commit] }
+        eligible: { type: boolean }
+        sourceChangeSetId: { type: string, format: uuid }
+        rollbackMode: { type: string, enum: [key, group] }
+        changeSetId: { type: string, format: uuid, description: Commit only. }
+        revision: { type: integer, format: int64, description: Commit only. }
+        items:
+          type: array
+          description: Preview only.
+          items: { $ref: '#/components/schemas/RollbackPreviewItem' }
+        operations: { type: array, description: Commit only., items: { type: object } }
+    GrantInput:
+      type: object
+      required: [definitionId, scope, role]
+      properties:
+        definitionId: { type: string, format: uuid }
+        scope: { $ref: '#/components/schemas/Scope' }
+        role:
+          type: object
+          required: [type, name]
+          properties:
+            type: { type: string, enum: [realm, client] }
+            clientId: { type: [string, 'null'], description: 'Required for client roles; absent or null for realm roles (responses carry null for realm roles).' }
+            name: { type: string }
+    Grant:
+      allOf:
+        - $ref: '#/components/schemas/GrantInput'
+        - type: object
+          required: [id]
+          properties: { id: { type: string, format: uuid } }
+    GrantList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Grant' } }
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        errors:
+          type: array
+          items:
+            type: object
+            required: [pointer, code, message]
+            properties:
+              pointer: { type: string, description: 'JSON pointer into the request, e.g. /operations/2/value.' }
+              code: { type: string, description: 'For example out_of_range, stale_version, forbidden, limit_exceeded, values_invalid, ineligible, name_collision, invalid_property_name.' }
+              message: { type: string }
+              index: { type: integer, description: Operation index (403/409/422 on change sets). }
+              currentVersion: { type: integer, format: int64, description: Visible items only (409). }

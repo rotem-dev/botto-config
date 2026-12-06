@@ -1,0 +1,7 @@
+{
+  "mode": "commit", "changeSetId": "4b3d7fb4-ad4c-4fa5-8f9e-7e5b6dac3e54", "revision": 47, "rollbackOfChangeSetId": "1e0a4c81-7a1f-4d72-9c6b-4b2e3a7f0b21",
+  "operations": [
+    { "definitionId": "7c4c2a68-8f0d-4b7a-9a43-6d3f0e2b1c55", "scope": { "kind": "pair", "tenantId": "5b0f6a3e-7c1d-4a43-9d51-0a6c1f8e2b10", "applicationId": "2c8d1e5f-3a4b-4c6d-9e7f-1a2b3c4d5e6f" }, "op": "update", "version": 47 },
+    { "definitionId": "8d5d3b79-9a1e-4c8b-8b54-7e4a1f3c2d66", "scope": { "kind": "application", "applicationId": "2c8d1e5f-3a4b-4c6d-9e7f-1a2b3c4d5e6f" }, "op": "delete", "version": null }
+  ]
+}

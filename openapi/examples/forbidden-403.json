@@ -1,0 +1,1 @@
+{ "type": "https://configuration.example/problems/forbidden", "title": "The operation is not permitted.", "status": 403, "errors": [ { "pointer": "/operations/0", "code": "forbidden", "message": "This operation is not permitted.", "index": 0 } ] }

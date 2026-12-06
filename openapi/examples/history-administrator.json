@@ -1,0 +1,33 @@
+{
+  "items": [
+    {
+      "changeSetId": "1e0a4c81-7a1f-4d72-9c6b-4b2e3a7f0b21", "revision": 44, "createdUtc": "2026-12-03T14:10:00Z",
+      "actor": "j.doe", "kind": "edit", "note": "Raise due days for Q1 invoicing", "partiallyVisible": false,
+      "operations": [
+        { "target": "value", "definitionId": "7c4c2a68-8f0d-4b7a-9a43-6d3f0e2b1c55", "name": "Billing.InvoiceDueDays", "type": "number", "op": "update",
+          "scope": { "kind": "pair", "tenantId": "5b0f6a3e-7c1d-4a43-9d51-0a6c1f8e2b10", "applicationId": "2c8d1e5f-3a4b-4c6d-9e7f-1a2b3c4d5e6f" }, "before": 45, "after": 60 },
+        { "target": "value", "definitionId": "8d5d3b79-9a1e-4c8b-8b54-7e4a1f3c2d66", "name": "Features.NewCheckout", "type": "boolean", "op": "create",
+          "scope": { "kind": "application", "applicationId": "2c8d1e5f-3a4b-4c6d-9e7f-1a2b3c4d5e6f" }, "after": true }
+      ],
+      "rollbackEligible": true, "ineligibleReason": null
+    },
+    {
+      "changeSetId": "2f1b5d92-8b2a-4e83-8d7c-5c3f4b8a1c32", "revision": 43, "createdUtc": "2026-12-02T09:30:00Z",
+      "actor": "admin", "kind": "rollback", "rollbackOfChangeSetId": "0d9f3b70-6f0e-4c61-8b5a-3a1d2f6e9a10", "partiallyVisible": false,
+      "operations": [
+        { "target": "value", "definitionId": "9e6e4c8a-ab2f-4d9c-9c65-8f5b2a4d3e77", "name": "Mail.AllowedDomains", "type": "list", "op": "update",
+          "scope": { "kind": "global" }, "before": ["example.com"], "after": ["example.com", "example.org"] }
+      ],
+      "rollbackEligible": true, "ineligibleReason": null
+    },
+    {
+      "changeSetId": "3a2c6ea3-9c3b-4f94-9e8d-6d4a5c9b2d43", "revision": 41, "createdUtc": "2026-11-30T16:45:00Z",
+      "actor": "admin", "kind": "edit", "partiallyVisible": false,
+      "operations": [
+        { "target": "definition", "definitionId": "a07f5d9b-bc3a-4ead-8d76-9a6c3b5e4f88", "name": "Billing.Rules", "type": "json", "op": "create" }
+      ],
+      "rollbackEligible": false, "ineligibleReason": "not_eligible"
+    }
+  ],
+  "nextCursor": "NDE"
+}

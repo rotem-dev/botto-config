@@ -1,0 +1,93 @@
+@import './tokens.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    @apply bg-canvas font-sans text-sm text-content antialiased;
+  }
+
+  * {
+    @apply border-line;
+  }
+
+  /* One focus ring for everything: 2 px, 3:1 against every surface (ADR-0005). */
+  :focus-visible {
+    outline: 2px solid rgb(var(--color-focus));
+    outline-offset: 2px;
+  }
+
+  /* A focused element is never hidden under the sticky band and header, or at the lower edge (WCAG 2.4.11). */
+  html {
+    scroll-padding-top: calc(var(--sticky-top, 0px) + 0.5rem);
+  }
+
+  :focus {
+    scroll-margin: 0.5rem 0 6rem;
+  }
+
+  /* What is itself in the sticky area is always in view: focusing it must not scroll the page. */
+  [data-sticky-chrome] :focus {
+    scroll-margin-top: calc(-1 * (var(--sticky-top, 0px) + 0.5rem));
+  }
+
+  /*
+   * A modal dialog or sheet takes the pointer from the whole page. The toasts are shown above it and stay usable; a
+   * click on one must not reach what lies under it. Hidden ones keep taking none (Sonner's own rule).
+   */
+  [data-sonner-toast]:not([data-visible='false']) {
+    pointer-events: auto;
+  }
+
+  input[type='radio'],
+  input[type='checkbox'] {
+    accent-color: rgb(var(--color-accent));
+  }
+
+  ::placeholder {
+    color: rgb(var(--color-text-muted));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Windows contrast themes: system colors; keep the focus ring, the band border and shapes visible. */
+@media (forced-colors: active) {
+  :focus-visible {
+    outline-color: Highlight;
+  }
+
+  .env-band {
+    border-bottom: 2px solid CanvasText;
+  }
+
+  /* Colors are replaced, transparent borders become visible: the current page needs its own mark. */
+  .nav-item {
+    border-left-color: Canvas;
+  }
+
+  .nav-item[aria-current='page'] {
+    border-left-color: Highlight;
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+
+  .ladder-cell {
+    border-color: CanvasText;
+  }
+
+  .ladder-cell[data-state='used'] {
+    outline: 2px solid Highlight;
+  }
+}

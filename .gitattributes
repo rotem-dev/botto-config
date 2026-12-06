@@ -1,0 +1,15 @@
+# Line endings: the repository and every working copy use LF (Linux containers, CI),
+# whatever core.autocrlf the local Git install sets.
+* text=auto eol=lf
+
+# Windows-only scripts keep CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary files are never converted.
+*.png binary
+*.jpg binary
+*.ico binary
+*.pfx binary
+*.snk binary
+*.zip binary

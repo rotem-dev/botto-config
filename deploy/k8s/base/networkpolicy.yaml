@@ -1,0 +1,27 @@
+# Ingress to API pods: port 8080 (API) only from the ingress controller namespace, port 9090 (operations: health and
+# metrics) only from the monitoring namespace. Namespace names are placeholders
+# (matched by the standard kubernetes.io/metadata.name label). Needs a CNI that enforces NetworkPolicy. Kubelet probes (port 9090)
+# originate from the node and are allowed by common CNIs; verify on yours. Egress is not restricted here.
+# /metrics and /health* answer only on 9090, which is not in the Service or Ingress (only /v1 on 8080 is published).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: configuration-api
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: configuration-api
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx       # placeholder: ingress controller namespace
+      ports:
+        - {protocol: TCP, port: 8080}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring          # placeholder: Prometheus namespace
+      ports:
+        - {protocol: TCP, port: 9090}

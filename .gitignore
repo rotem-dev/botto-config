@@ -1,0 +1,37 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+TestResults/
+*.log
+.env
+.env.*
+!.env.example
+appsettings.*.local.json
+secrets.json
+
+# Local secrets files (any folder)
+.env.secrets.ps1
+**/.env.secrets.ps1
+*.secrets.postman_environment.json
+
+# Local Postman environments containing secrets
+postman/*.secrets.postman_environment.json
+local-results/
+
+# Local tool settings and test output
+.claude/settings.local.json
+test-results/
+e2e-local-artifacts/
+**/test-results/
+**/e2e-local-artifacts/
+
+# Packages built locally
+*.nupkg
+*.snupkg
+node_modules/
+
+# Evidence files written by docs/keycloak/verify-tokens.ps1 (claim shapes of real tokens)
+ac6-evidence.json
+*-evidence.json

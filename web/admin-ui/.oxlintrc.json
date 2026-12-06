@@ -1,0 +1,21 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["react", "typescript", "jsx-a11y", "oxc", "unicorn", "vitest"],
+  "categories": { "correctness": "error" },
+  "rules": {
+    "react/rules-of-hooks": "error",
+    "react/exhaustive-deps": "error",
+    "react/incompatible-library": "off",
+    "jsx-a11y/prefer-tag-over-role": "off",
+    "no-console": "error",
+    "no-restricted-imports": ["error", { "paths": [{ "name": "zod", "message": "Import z from src/config/zod (Content-Security-Policy)." }] }],
+    "vitest/expect-expect": ["error", { "assertFunctionNames": ["expect", "expectNoAxeViolations"] }],
+    "vitest/require-mock-type-parameters": "off"
+  },
+  "env": { "browser": true },
+  "ignorePatterns": ["dist", "src/api/schema.d.ts"],
+  "overrides": [
+    { "files": ["scripts/**"], "rules": { "no-console": "off" } },
+    { "files": ["src/config/zod.ts"], "rules": { "no-restricted-imports": "off" } }
+  ]
+}

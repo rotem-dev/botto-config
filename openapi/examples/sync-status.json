@@ -1,0 +1,8 @@
+{
+  "source": "keycloak",
+  "lastRun": { "startedUtc": "2026-12-04T08:00:00.0000000Z", "finishedUtc": "2026-12-04T08:00:02.0000000Z", "succeeded": true,
+    "tenants": 2, "applications": 2, "serviceAccounts": 3, "deactivated": 0, "errorCode": null, "conflicts": 1,
+    "conflictDetails": [ { "entityType": "serviceAccount", "identifier": "billing-beta", "reason": "manual_entry" } ] },
+  "registry": { "tenants": 2, "applications": 2, "serviceAccounts": 3, "inactiveTenants": 0, "inactiveApplications": 0,
+    "inactiveServiceAccounts": 0, "manualTenants": 1, "manualApplications": 0, "manualServiceAccounts": 1 }
+}

@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <ItemGroup>
+    <ProjectReference Include="..\ConfigurationService.Domain\ConfigurationService.Domain.csproj" />
+    <ProjectReference Include="..\ConfigurationService.Persistence.PostgreSql\ConfigurationService.Persistence.PostgreSql.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.15" />
+  </ItemGroup>
+</Project>

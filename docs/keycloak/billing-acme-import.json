@@ -1,0 +1,19 @@
+{
+  "clients": [
+    {
+      "clientId": "billing-acme",
+      "name": "Billing / Acme consumer",
+      "publicClient": false,
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "attributes": {
+        "configuration.application-client-id": "billing",
+        "configuration.organization-id": "REPLACE-WITH-REAL-ACME-ORG-ID",
+        "access.token.lifespan": "300"
+      },
+      "defaultClientScopes": [
+        "configuration-api"
+      ]
+    }
+  ]
+}

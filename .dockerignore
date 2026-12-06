@@ -1,0 +1,21 @@
+**/bin/
+**/obj/
+.git/
+.github/
+.vs/
+.claude/
+.codex/
+roles/
+docs/
+deploy/
+tests/
+**/*.user
+**/TestResults/
+.env
+.env.*
+**/appsettings.*.local.json
+**/secrets.json
+Dockerfile
+docker-compose*.yml
+# The admin UI has its own image and ignore list (web/admin-ui/Dockerfile.dockerignore).
+web/
