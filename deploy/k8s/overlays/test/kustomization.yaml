@@ -1,5 +1,5 @@
 # TEST cluster (on-premise, k3s with Traefik). Step-by-step guide: docs/manual/deploy-kubernetes.md.
-# Fill in every placeholder value (the upper-case words in the values below) before use; the guide has a check for it.
+# Fill in every placeholder value (the upper-case words in the values below, and the two image owner and version words in angle brackets) before use; the guide (step 10.1) has a check for it.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: configuration-test            # change it only together with UI_API_UPSTREAM below
@@ -8,14 +8,17 @@ resources:
 components:
   - ../../components/admin-ui
 images:
-  # Pin a version tag (for example 0.3.0) or a digest (use "digest: sha256:..." instead of newTag).
-  # Local image without a registry (guide, option c): newName configuration-api, and the tag you built.
+  # Registry: GitHub Container Registry (ghcr.io), public images. In newName, put the GitHub user or organization (lower case)
+  # whose ghcr.io namespace holds the images (the account that ran the "Release images" workflow) in place of the owner word, and in
+  # newTag the release (for example 0.3.0) in place of the version word; or use "digest: sha256:..." instead of newTag.
+  # Nothing here names a person on purpose.
+  # Another registry or a local image (guide, section 4, options b and c): change newName (and the tag you built).
   - name: configuration-api
-    newName: ghcr.io/rotem-dev/botto-config-api
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newName: ghcr.io/<GITHUB_OWNER>/botto-config-api
+    newTag: <VERSION>
   - name: configuration-admin-ui
-    newName: ghcr.io/rotem-dev/botto-config-admin-ui
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newName: ghcr.io/<GITHUB_OWNER>/botto-config-admin-ui
+    newTag: <VERSION>
 configMapGenerator:
   - name: configuration-api
     behavior: merge
@@ -85,7 +88,7 @@ patches:
         path: /metadata/annotations
         value:
           traefik.ingress.kubernetes.io/router.entrypoints: websecure   # HTTPS only (guide, option D must remove this)
-  # Port 8080 of the API is reachable from the ingress controller: on k3s that is kube-system, not ingress-nginx.
+  # Port 8080 of the API is reachable from the ingress controller: on k3s, Traefik runs in kube-system, not ingress-nginx.
   - target: {kind: NetworkPolicy, name: configuration-api}
     patch: |-
       - op: replace

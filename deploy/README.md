@@ -91,7 +91,9 @@ Each image gets two tags: the version (`0.3.0`) and `sha-<12 characters of the c
 `contents: read` and `packages: write`. Release images are built without the GitHub Actions build cache.
 
 The registry comes from the repository variable `IMAGE_REGISTRY` (default `ghcr.io`). For ghcr.io the built-in `GITHUB_TOKEN` is used. For any other registry you **must** set the variable
-`IMAGE_REGISTRY_USERNAME` and the secret `IMAGE_REGISTRY_PASSWORD`; the run fails with a clear message if either is empty, and `GITHUB_TOKEN` is never sent to another registry. The registry decision is still open.
+`IMAGE_REGISTRY_USERNAME` and the secret `IMAGE_REGISTRY_PASSWORD`; the run fails with a clear message if either is empty, and `GITHUB_TOKEN` is never sent to another registry.
+
+**Registry decision (owner): GitHub Container Registry (ghcr.io) with public images.** The image path is built from the account that owns the repository (`github.repository_owner`, lower case), so the same workflow serves the owner's personal account and a company organization: no account name is written into the workflow or the manifests. The overlay `deploy/k8s/overlays/test` uses the placeholders `ghcr.io/<GITHUB_OWNER>/botto-config-api` and `...-admin-ui` with the tag `<VERSION>`; fill them in (step 10.1 of the Kubernetes guide). The image-name label `org.opencontainers.image.source` points GitHub to the repository, which links each package to it.
 
 **Forks.** A private copy that was not made with the GitHub Fork button works as it is. A real GitHub fork skips both release workflows unless you set the repository variable `ALLOW_FORK_RELEASE` to `true`.
 
@@ -101,19 +103,23 @@ What the owner must do on GitHub (one time, **required** before the first tag):
 
 Then:
 1. Push a version tag (only when you are ready). Check the "Release images" run in the Actions tab.
-2. The first push creates the two packages as private. Open each package (your profile, Packages), then Package settings, "Change visibility", Public.
-   Do this only if you want anyone to pull them.
-3. Use the `sha-` tag, or better the digest, in the Kubernetes overlays (`deploy/k8s/overlays/*`) in place of the placeholder tag.
+2. The first push creates the two packages as private. Open each package (your profile or organization, Packages), then Package settings, "Change visibility", Public.
+   Do this if you want the cluster to pull without a secret (the chosen setup). If a package is not linked to the repository, use "Connect repository" on its page.
+3. Use the version tag, or better the digest, in the Kubernetes overlays (`deploy/k8s/overlays/*`) in place of the placeholder tag.
+
+**A copy or fork under another account or organization** (for example the company) does the same, on its own side: it runs the workflow on its own tag (the repository variable `ALLOW_FORK_RELEASE` is needed only for a real GitHub fork), the images land in `ghcr.io/<that account>/...`, and it sets them to Public or keeps them private. Nothing in the repository needs editing for that, except the overlay placeholders on the cluster side.
+
+**How the cluster pulls.** Public images need no secret. For private images (a private fork), create an `imagePullSecret` for `ghcr.io` from a classic personal access token with only `read:packages`, typed at a hidden prompt into a `.dockerconfigjson` file, and attach it to the two service accounts: see the guide, section 4, options (a2) and (b).
 
 Not tested: the workflow has not run on GitHub (no push, no login, no registry). The two Docker builds were run locally and not pushed.
 
 ## Kubernetes layout
-Step-by-step guide for the on-premise test cluster (k3s): [docs/manual/deploy-kubernetes.md](../docs/manual/deploy-kubernetes.md).
+Step-by-step guide for the on-premise test cluster (k3s, one node, Traefik, `local-path` storage; commands are written with `sudo kubectl`, to be run on the node): [docs/manual/deploy-kubernetes.md](../docs/manual/deploy-kubernetes.md). The test overlay holds placeholders for the image owner and version (`<GITHUB_OWNER>`, `<VERSION>`), the host names and the Keycloak issuer; its guide step 10.1 has a check that none is left.
 
 `deploy/k8s/base` (Deployment with 2 replicas, rolling update with zero unavailable, PDB, Service, Ingress, migration Job,
 retention CronJob, ExternalSecret placeholder) and `deploy/k8s/overlays/{dev,test,prod}` (namespace, image
 registry/tag, Keycloak authority/audience, `Notifications__PollIntervalMs`, host, replicas: 2/2/3).
-`deploy/k8s/components/admin-ui` holds the admin UI (own ServiceAccount, Deployment, Service, Ingress, and a NetworkPolicy rule for UI to API traffic); only `overlays/test` uses it so far. Render: `kubectl kustomize deploy/k8s/overlays/prod`. Replace every `example.invalid`, `REPLACE_*` and the image tag.
+`deploy/k8s/components/admin-ui` holds the admin UI (own ServiceAccount, Deployment, Service, Ingress, and a NetworkPolicy rule for UI to API traffic); only `overlays/test` uses it so far. Render: `kubectl kustomize deploy/k8s/overlays/prod`. Replace every `example.invalid`, `REPLACE_*`, the image tag, and (test overlay) `<GITHUB_OWNER>` and `<VERSION>`.
 
 Poll interval: 1000 ms in every environment (ADR-0003: keep at or below 2000 ms to hold the 5 s notification budget).
 
