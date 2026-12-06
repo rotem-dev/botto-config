@@ -1,5 +1,5 @@
 # TEST cluster (on-premise, k3s with Traefik). Step-by-step guide: docs/manual/deploy-kubernetes.md.
-# Fill in every placeholder value (the upper-case words in the values below, and the two image owner and version words in angle brackets) before use; the guide (step 10.1) has a check for it.
+# Fill in every placeholder value (the guide, step 10.1, says which value goes into each placeholder; the upper-case words in the values below, and the two image owner and version words in angle brackets) before use; the guide (step 10.1) has a check for it.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: configuration-test            # change it only together with UI_API_UPSTREAM below
@@ -70,6 +70,9 @@ patches:
       - op: replace
         path: /spec/tls/0/hosts/0
         value: REPLACE_API_HOST
+      - op: replace
+        path: /spec/tls/0/secretName
+        value: REPLACE_TLS_SECRET_NAME   # the Let's Encrypt certificate Secret (guide, steps 9.2 and 9.3)
       - op: add
         path: /metadata/annotations/traefik.ingress.kubernetes.io~1router.entrypoints
         value: websecure   # HTTPS only, so tokens never travel over plain HTTP (guide, option D must remove this)
@@ -84,6 +87,9 @@ patches:
       - op: replace
         path: /spec/tls/0/hosts/0
         value: REPLACE_UI_HOST
+      - op: replace
+        path: /spec/tls/0/secretName
+        value: REPLACE_TLS_SECRET_NAME   # the Let's Encrypt certificate Secret (guide, steps 9.2 and 9.3)
       - op: add
         path: /metadata/annotations
         value:

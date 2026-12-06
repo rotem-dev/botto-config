@@ -45,7 +45,7 @@ read the "If not" line of the step when you do.
 
 **Words.**
 - **Cluster**: the group of servers that runs Kubernetes. **Node**: one server of it. **Pod**: one running copy of a container.
-- **Namespace**: a folder inside the cluster. The service gets its own: `configuration-test` (proposed; you may rename it). The existing PostgreSQL lives in a different one: `databases`.
+- **Namespace**: a folder inside the cluster. The service gets its own: `configuration-test` (agreed by the owner). The existing PostgreSQL lives in a different one: `databases`.
 - **Secret**: Kubernetes' place for passwords. **ConfigMap**: its place for normal (non-secret) settings.
 - **Job**: runs once and ends. **CronJob**: a Job on a schedule. **Deployment**: keeps pods running.
 - **Ingress**: the front door. It takes web traffic from your network and sends it to the right service. On k3s the front door is **Traefik**.
@@ -59,7 +59,7 @@ Things that go wrong with `sudo` (read once):
 - **Pipes.** `sudo` applies only to the command right after it. Put `sudo` before **each** `kubectl` in a pipe: `sudo kubectl ... | sudo kubectl apply -f -`. This guide already does.
   Run `sudo -v` first, so that two `sudo` commands in one pipe do not both ask for the password at the same time.
 - **Redirects.** `> file` and `< file` are done by **your** shell, not by root. That is fine for reading and writing files in your own folders (the commands do this). Do not redirect into a folder that only root may write.
-- **Files you made.** `sudo kubectl` runs as root, and root can read your files (the secret files in step 8, the TLS files in step 9, the `/dev/shm` folder in option (b) of section 4). You do not need to change owners.
+- **Files you made.** `sudo kubectl` runs as root, and root can read your files (the secret files in step 8, the TLS files in steps 9.1 to 9.4, the `/dev/shm` folder in option (b) of section 4). You do not need to change owners.
 - **Terminal commands.** `sudo kubectl exec -it ...` works (it has a terminal). If `sudo` asks for your password in the middle of a command that reads a file from `<`, run `sudo -v` first: it asks once and remembers it for a few minutes.
 - **A short alias** is fine for typing, for example `alias k='sudo kubectl'`. The guide does not use it, so that every command can be copied as it is.
 - **Does `sudo kubectl` find the cluster?** On a k3s server the `kubectl` command is part of k3s and reads `/etc/rancher/k3s/k3s.yaml`, which only root may read. That is why `sudo` is needed.
@@ -84,8 +84,10 @@ about the certificate name, tell the cluster admin.) Commands that read files in
 
 | Placeholder | Meaning |
 |---|---|
-| `<UI_HOST>` | the name people type for the admin UI, for example `config-admin.test.local` |
-| `<API_HOST>` | the name applications use for the API, for example `config-api.test.local` |
+| `<DOMAIN>` | your real domain. **Not given yet** (decided: two names). Replace it when the names arrive |
+| `config-ui.<DOMAIN>` | the name people type for the admin UI (decided; the real domain comes later) |
+| `config-api.<DOMAIN>` | the name applications use for the API (decided; the real domain comes later) |
+| `<TLS_SECRET_NAME>` | the name of the Kubernetes Secret that holds the certificate, for example `configuration-tls` (step 9.2) |
 | `<KEYCLOAK_HOST>` | the host name of Keycloak only, **without** `https://` and without a path, for example `keycloak.test.local` |
 | `<KEYCLOAK_BASE>` | `https://<KEYCLOAK_HOST>`, plus the path prefix `/auth` if your Keycloak has one (without `/realms/...`), for example `https://keycloak.test.local` |
 | `<REALM>` | the realm name for test |
@@ -152,7 +154,7 @@ Write these down (a text note on your PC is fine, **not** secrets). You need the
 | `<KEYCLOAK_HOST>` and `<REALM>` | your Keycloak administrator. The realm for this service is proposed as `configuration-test` (not confirmed) | `keycloak.test.local` (host only), `configuration-test` |
 | `<KEYCLOAK_BASE>` | `https://<KEYCLOAK_HOST>`, and `/auth` after it if your Keycloak has that prefix | `https://keycloak.test.local` |
 | The Keycloak issuer | `<KEYCLOAK_BASE>/realms/<REALM>` | `https://keycloak.test.local/realms/configuration-test` |
-| `<UI_HOST>`, `<API_HOST>` | you decide (section 9; **open question 1**). They must resolve to `172.18.158.21` | |
+| `config-ui.<DOMAIN>`, `config-api.<DOMAIN>` | **decided by the owner:** two names, both to `172.18.158.21`. The real domain comes later (section 9) | |
 | `<GITHUB_OWNER>` | the GitHub account or organization that published the images (section 4) | your account or your company's organization, lower case |
 | `<VERSION>` | the release you want (section 4) | `0.3.0` |
 
@@ -204,7 +206,7 @@ sudo kubectl get svc -A | grep LoadBalancer
 
 **You should see:** a `traefik` pod `Running` in `kube-system`, a Service `traefik` of type `LoadBalancer` with `EXTERNAL-IP` `172.18.158.21` and ports `80` and `443`, `svclb-...` pods for it (these are k3s's built-in
 load balancer, ServiceLB), an ingress class `traefik` marked default, and the `postgres` Service in `databases` also `LoadBalancer` with the **same** address `172.18.158.21` (port `5432`).
-**`<UI_HOST>` and `<API_HOST>` must resolve to `172.18.158.21`** (section 9).
+**`config-ui.<DOMAIN>` and `config-api.<DOMAIN>` must resolve to `172.18.158.21`** (section 9).
 
 **If not:** if Traefik is missing (k3s `--disable traefik`), another ingress controller is used: take its class name for section 10 and its namespace for the network rule patch. If there is no ingress controller at all, read section 9, option D.
 If you see `MetalLB` pods instead of `svclb`, the load balancer is MetalLB and the notes in section 16 change a little.
@@ -273,13 +275,13 @@ sudo kubectl get pv -o custom-columns=NAME:.metadata.name,CLAIM:.spec.claimRef.n
 What this means for you:
 - The data is only on this one node's disk. If the disk dies, the data is gone. **Backups (section 14) are therefore not optional**, and the dumps must be stored **off the node**.
 - On newer local-path provisioners the folder may be in `.spec.local.path` instead of `.spec.hostPath.path`: if the `PATH` column is empty, use `sudo kubectl get pv <PV_NAME> -o yaml | grep -i path`.
-- Deleting the claim, or the PostgreSQL StatefulSet's claim, deletes the data. A safer setting is to switch **that volume** to `Retain`, so deleting the claim keeps the folder. This is the owner's decision (**open question 4**, section 20). The command (changes only that volume, not the data):
+- Deleting the claim, or the PostgreSQL StatefulSet's claim, deletes the data. A safer setting is to switch **that volume** to `Retain`, so deleting the claim keeps the folder. **Before production** (not a step now): the owner will talk to IT later (open question 3, section 20). The command (changes only that volume, not the data):
 
   ```bash
   sudo kubectl patch pv <PV_NAME> -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
   sudo kubectl get pv <PV_NAME>
   ```
-  `RECLAIM POLICY` must now say `Retain`. This guide does **not** run it. (**Not tested.**) With `Retain`, a released volume stays in state `Released` with its data until an admin cleans it up by hand.
+  `RECLAIM POLICY` must now say `Retain`. This guide does **not** run it now. (**Not tested.**) With `Retain`, a released volume stays in state `Released` with its data until an admin cleans it up by hand.
 
 **If not:** another storage class, or a claim that is not `Bound`: PostgreSQL is not running on `local-path`; read its StatefulSet (`sudo kubectl -n databases get statefulset postgres -o yaml | grep -A8 volumeClaimTemplates`) and adjust the notes.
 
@@ -475,7 +477,7 @@ You need a client secret from Keycloak for step 8, so do this part first. The fu
 | Realm | `<REALM>` (proposed: `configuration-test`) with Organizations on and an access token lifetime of at most 5 minutes | A1, section 6 |
 | Client scope `configuration-api` | with an **audience mapper** that puts `configuration-api` into `aud`. The API refuses tokens without it | A3 |
 | Client `configuration-api` and its role `platform-admin` | the audience client | A4 |
-| Admin UI client `configuration-admin-ui` | public client, standard flow, PKCE `S256`. **Valid redirect URIs:** `https://<UI_HOST>/*`. **Valid post logout redirect URIs:** `https://<UI_HOST>/*`. **Web origins:** `https://<UI_HOST>`. No wildcard host | A6 |
+| Admin UI client `configuration-admin-ui` | public client, standard flow, PKCE `S256`. **Valid redirect URIs:** `https://config-ui.<DOMAIN>/*`. **Valid post logout redirect URIs:** `https://config-ui.<DOMAIN>/*`. **Web origins:** `https://config-ui.<DOMAIN>`. No wildcard host | A6 |
 | Registry-sync client `configuration-registry-sync` | confidential, service account on, the five read-only `realm-management` roles, scope `kc-admin-api` as Default. **Copy its client secret to your password manager** | A7 |
 | One consumer client per application and tenant pair, for example `billing-acme` | as in the guide | A8 |
 | Users and roles | real people through your normal process. The `platform-admin` role for the first administrator | A9 |
@@ -725,81 +727,116 @@ Give that right to as few people as possible. k3s can encrypt Secrets on disk (`
 
 ## 9. Choose how people reach the service (Ingress, Traefik, TLS, DNS)
 
-**This needs two decisions from you** (open questions 1 and 2 in section 20): the host names, and how the certificate is made. The admin UI must be reached through HTTPS in real use. Reason: the sign-in uses PKCE (a secure code
-exchange) in the browser, and browsers give the needed crypto functions only to HTTPS pages (and to `localhost`). Over plain `http://<UI_HOST>` sign-in is
+**Decided by the owner:** two host names, one for the UI and one for the API, both pointing to the node address `172.18.158.21`. The real names are **not given yet**. This guide writes them as `config-ui.<DOMAIN>` and `config-api.<DOMAIN>` (replace `<DOMAIN>` with your real domain when the names arrive). The certificate is the owner's **existing Let's Encrypt certificate** (steps 9.1 to 9.4).
+
+The admin UI must be reached through HTTPS in real use. Reason: the sign-in uses PKCE (a secure code
+exchange) in the browser, and browsers give the needed crypto functions only to HTTPS pages (and to `localhost`). Over plain `http://config-ui.<DOMAIN>` sign-in is
 expected to fail with a message about missing crypto support. **Not tested.** The sign-in cookie and the Keycloak settings also assume HTTPS.
 
 **How Traefik is set up on k3s.** Traefik listens on the node address `172.18.158.21` (**From the owner's cluster output**) on two entry points: **`web`** (port 80, plain HTTP) and **`websecure`** (port 443, HTTPS).
 The test overlay puts the annotation `traefik.ingress.kubernetes.io/router.entrypoints: websecure` on both Ingresses, so they are served **only** on HTTPS and tokens never travel over plain HTTP. (This is the k3s default setup; **Not tested**. Step 3.2 shows the ports.)
 
-Two names are used (you may use one name for both, see below):
-- `<UI_HOST>`: people open this in the browser. The UI proxies `/v1/admin/` to the API, so the browser stays on this one address (same origin, no CORS).
-- `<API_HOST>`: applications (the .NET client) call this. It publishes only `/v1`. Health and metrics (port 9090) are **never** published.
+Two names are used:
+- `config-ui.<DOMAIN>`: people open this in the browser. The UI proxies `/v1/admin/` to the API, so the browser stays on this one address (same origin, no CORS).
+- `config-api.<DOMAIN>`: applications (the .NET client) call this. It publishes only `/v1`. Health and metrics (port 9090) are **never** published.
 
 ### DNS: the names must reach the node
 
 Both names must resolve to **`172.18.158.21`**. Two ways:
-- **Internal DNS:** ask IT for two `A` records (`<UI_HOST>` and `<API_HOST>`, both to `172.18.158.21`). Best: it works for every PC and every application.
-- **A hosts file on each PC** (quick test only). Linux and macOS: `/etc/hosts`. Windows: `C:\Windows\System32\drivers\etc\hosts` (edit as administrator). Add one line: `172.18.158.21  <UI_HOST>  <API_HOST>`.
+- **Internal DNS:** ask IT for two `A` records (`config-ui.<DOMAIN>` and `config-api.<DOMAIN>`, both to `172.18.158.21`). Best: it works for every PC and every application.
+- **A hosts file on each PC** (quick test only). Linux and macOS: `/etc/hosts`. Windows: `C:\Windows\System32\drivers\etc\hosts` (edit as administrator). Add one line: `172.18.158.21  config-ui.<DOMAIN>  config-api.<DOMAIN>`.
 
 The **cluster** must also resolve `<KEYCLOAK_HOST>` (the API calls Keycloak from inside the cluster, step 12.2). A hosts-file entry on your PC does **not** help the pods.
 
-Check from your PC: `ping <UI_HOST>` (or `nslookup <UI_HOST>`) shows `172.18.158.21`. **If not:** the record or the hosts line is wrong, or the PC uses another DNS server first.
+Check from your PC: `ping config-ui.<DOMAIN>` (or `nslookup config-ui.<DOMAIN>`) shows `172.18.158.21`. **If not:** the record or the hosts line is wrong, or the PC uses another DNS server first.
 
-### The certificate: three ways, plus Traefik's own
+### The certificate: your existing Let's Encrypt certificate (the default)
 
-| Option | What it is | For | Against |
-|---|---|---|---|
-| **A. A certificate from your internal CA** | You (or IT) get a certificate for the two names, signed by your company CA. Put it in a TLS Secret. | Browsers and PCs that already trust the company CA show no warning. Closest to production. | You need access to the CA. |
-| **B. A self-signed certificate** | You make one certificate yourself (step 9.1). | Fast. No other tools. | Every browser and every application PC must be told to trust it, or shows warnings. **The .NET client (token validation and API calls) refuses it** unless the PC trusts it. |
-| **C. cert-manager** | A cluster add-on that makes and renews certificates by itself (from a CA you give it). | No manual renewal. | An add-on to install and run. **Not in the manifests, Not tested.** |
-| **Traefik's default certificate** | If an Ingress has **no** TLS Secret, Traefik serves its own self-signed certificate ("TRAEFIK DEFAULT CERT"). | Nothing to make. | It does not match your names, so every browser and client rejects it. Test with `curl -k` only. Our Ingresses name a Secret, so Traefik uses the Secret **if it exists**, and falls back to the default certificate **if it is missing**: a wrong Secret name looks like "certificate warning", not like an error. |
-| **D. Plain HTTP, no TLS** | Remove `tls` from the ingresses. | Simplest for the API only. | **The admin UI sign-in will most likely not work** (see above). Tokens and settings travel unencrypted. Test network only. |
-| **E. LoadBalancer Service** | The Service itself gets an address (k3s gives it a node address and a port). No Ingress. | Needs no ingress controller. | No host names, no TLS. Not usable for the UI. Only for a quick API check. |
+A Let's Encrypt certificate comes as a folder with these files. We use two of them:
 
-**Is cert-manager there?** Check: `sudo kubectl get crd | grep cert-manager`. Nothing printed means it is not installed (installing it is out of scope here).
+| File | What it is | Secret? |
+|---|---|---|
+| `fullchain.pem` | your certificate **plus** the chain of the issuer. Use this one (not `cert.pem`), so clients get the full chain | No (public) |
+| `privkey.pem` | the private key | **Yes. Never print it, never put it in git, never paste it in a chat** |
 
-**Recommended:** **A** if you have an internal CA (the company must also make its CA trusted by the API pod if Keycloak uses it, section 6). Otherwise **B** for the first test, and cert-manager (**C**) as the step
-towards production. Do not use D for the UI. Use two host names (`<UI_HOST>` and `<API_HOST>`); they can point to the same node address.
+How many certificates do you have?
+- **One wildcard certificate `*.<DOMAIN>`:** it covers both names (`config-ui.<DOMAIN>` and `config-api.<DOMAIN>`). One Secret, used by both Ingresses. A wildcard does **not** cover `<DOMAIN>` itself or names two levels deep.
+- **One certificate with both names (SAN, "subject alternative name"):** same: one Secret for both Ingresses.
+- **One certificate per name:** two Secrets (one per Ingress). Then you need two secret names; see step 9.3.
 
-**Important for option B (and for a private CA):** the browser must trust the certificate, **and** so must every application that calls `<API_HOST>`. The API's own token validation talks to **Keycloak**, not to this certificate, so
-the certificate here only matters for people and applications that call the API or the UI.
+### Step 9.1. Check the certificate (this prints no key)
 
-**One name instead of two** also works: set `<UI_HOST>` and `<API_HOST>` to the same name. Traefik then sends `/v1` to the API and everything else to the UI
-(the longer path wins). The Keycloak URI for the UI is then that name.
-
-### Step 9.1. (Options A and B) Make the TLS secrets
-
-**Option B, self-signed.** Where: the node, in a throw-away folder outside the repository (a private folder in memory, `/dev/shm`, where that exists). These commands print no secret (only the public certificate details).
+**Where:** the node (or any PC with `openssl`), in the folder that holds the two files. Do **not** copy the files anywhere else yet.
 
 ```bash
+openssl x509 -in fullchain.pem -noout -subject -ext subjectAltName -enddate
+# the key must match the certificate: compare two hashes (only the hashes are printed, never the key)
+openssl x509 -in fullchain.pem -noout -pubkey | openssl sha256
+openssl pkey -in privkey.pem -pubout | openssl sha256
+```
+**You should see:** (1) the subject, a list that contains `config-ui.<DOMAIN>` and `config-api.<DOMAIN>` (or `*.<DOMAIN>`), and a `notAfter=` date that is still in the future (Let's Encrypt: 90 days from issue). (2) Two lines `SHA2-256(stdin)= ...` (the text before the hash may differ with your OpenSSL version) with the **same** hash.
+
+**If not:** a name is missing in the list: this certificate does not cover it; get a certificate that does, or use two certificates. The hashes differ: the key does not belong to this certificate (look for the right pair in the Let's Encrypt `live/<name>/` folder). The date has passed: renew first. **Not tested** on the real files.
+
+### Step 9.2. Create the TLS Secret
+
+**Where:** the node. Choose a name for the Secret and use it everywhere; this guide uses `configuration-tls` as the example for `<TLS_SECRET_NAME>`.
+
+Where to keep the files: they hold the private key. Make a private folder in memory (`/dev/shm`, it never reaches the disk), copy the two files in with permissions `600`, create the Secret, then remove the files. Run `sudo -v` first, so that `sudo` does not ask for a password in the middle.
+
+```bash
+sudo -v
 OLD_UMASK=$(umask); umask 077
 TLSDIR=$(mktemp -d /dev/shm/configuration-test-tls.XXXXXX 2>/dev/null || mktemp -d)
-cd "$TLSDIR"
-openssl req -x509 -newkey rsa:2048 -sha256 -days 365 -nodes \
-  -keyout tls.key -out tls.crt -subj "/CN=<UI_HOST>" \
-  -addext "subjectAltName=DNS:<UI_HOST>,DNS:<API_HOST>"
-openssl x509 -in tls.crt -noout -subject -ext subjectAltName -enddate
 umask "$OLD_UMASK"
+# copy the two files into "$TLSDIR" (scp from your PC, or cp from the Let's Encrypt folder), then:
+chmod 600 "$TLSDIR"/fullchain.pem "$TLSDIR"/privkey.pem
+cd "$TLSDIR"
+sudo kubectl -n configuration-test create secret tls <TLS_SECRET_NAME> --cert=fullchain.pem --key=privkey.pem
+cd ~ && shred -u "${TLSDIR:?}"/privkey.pem; rm -rf "${TLSDIR:?}"; unset TLSDIR
 ```
-**You should see:** the subject, both names in the alternative-name list, and an end date a year away.
+**You should see:** `secret/<TLS_SECRET_NAME> created`. Check, without showing the key: `sudo kubectl -n configuration-test get secret <TLS_SECRET_NAME>` shows type `kubernetes.io/tls` and `DATA 2`.
 
-**Option A, internal CA.** Ask IT for a certificate and key for both names (as `tls.crt`, with the full chain, and `tls.key`). Put them in the same folder (`$TLSDIR`; make it first with the `mktemp` line above).
+**If not:** `already exists`: replace it with the renewal command in step 9.4. `tls: failed to find any PEM data`: the file is the wrong one or empty. `private key does not match the public key`: redo step 9.1. (Leftover folders of earlier tries: `ls -d /dev/shm/configuration-test-*`; remove them as in step 8.) `shred` is best effort on journaling disks and SSDs; that is why the folder is in memory. If a copy of the key is on your PC, protect or remove it too. **Not tested.**
 
-Then, for both options:
+Do **not** use `-o yaml` or `describe` on this Secret in a shared screen: `-o yaml` prints the key.
+
+### Step 9.3. Point both Ingresses at the Secret
+
+**Where:** the overlay file, in step 10.1. In the repository, the two Ingresses name **two different secrets** (`configuration-api-tls` and `configuration-admin-ui-tls`). The test overlay replaces both with one value, `REPLACE_TLS_SECRET_NAME`. In step 10.1 you set it to your `<TLS_SECRET_NAME>`.
+
+- **Wildcard or SAN certificate (one Secret):** nothing more to do. Both Ingresses use the one Secret.
+- **One certificate per name (two Secrets):** make two Secrets in step 9.2 (for example `configuration-ui-tls` and `configuration-api-tls`), and in the overlay give each Ingress its own value (the API patch gets the API secret name, the UI patch gets the UI secret name). Renew both in step 9.4.
+
+**You should see** (after step 10.2, the render): `secretName: <TLS_SECRET_NAME>` under `tls:` of both Ingresses. **If not:** the Ingress still names `configuration-api-tls` or `configuration-admin-ui-tls`: the overlay patch was lost.
+
+### Step 9.4. Renewal (every 90 days)
+
+Let's Encrypt certificates last **90 days**. Renew the files the way you got them (for example `certbot renew`, or your IT's tool). Then put the new files into the Secret. **Set a calendar reminder about 2 weeks before the expiry date** (the date from step 9.1), so a failed renewal is found while there is time.
+
+**Where:** the node, in a private folder with the new `fullchain.pem` and `privkey.pem` (as in step 9.2). Run the check of step 9.1 on the new files first.
 
 ```bash
-sudo kubectl -n configuration-test create secret tls configuration-api-tls      --cert=tls.crt --key=tls.key
-sudo kubectl -n configuration-test create secret tls configuration-admin-ui-tls --cert=tls.crt --key=tls.key
-cd ~ && shred -u "${TLSDIR:?}"/tls.key; rm -rf "${TLSDIR:?}"; unset TLSDIR
+sudo -v
+cd "$TLSDIR"
+sudo kubectl -n configuration-test create secret tls <TLS_SECRET_NAME> --cert=fullchain.pem --key=privkey.pem --dry-run=client -o yaml | sudo kubectl apply -f -
 ```
-(Leftover folders of earlier tries: `ls -d /dev/shm/configuration-test-*`; remove them as in step 8.)
-(`shred` is best effort on journaling disks and SSDs; that is why the folder is in memory where possible. For option A, run `umask "$OLD_UMASK"` after you copy the files in.)
-**You should see:** `secret/... created` twice. (If you chose option B and want to trust the certificate on your PCs, keep a copy of `tls.crt` before you delete the
-folder; it is the public part and needs no protection.) The names of the two secrets are what the manifests expect.
+(The `-o yaml` goes straight into the pipe and is not shown on the screen. Do not remove the pipe.) Then remove the files as in step 9.2. If you use two Secrets, run it once per Secret.
 
-**If not:** `error: failed to create secret ... already exists`: delete it (`sudo kubectl -n configuration-test delete secret <name>`) and create it again. If the browser later shows "TRAEFIK DEFAULT CERT", the Secret name or its
-namespace is wrong, or the Secret does not exist (`sudo kubectl -n configuration-test get secret`).
+**You should see:** `secret/<TLS_SECRET_NAME> configured`. Traefik picks up the changed Secret by itself, with no restart (**Not tested**). Check the date the front door serves now:
+
+```bash
+openssl s_client -connect 172.18.158.21:443 -servername config-ui.<DOMAIN> </dev/null 2>/dev/null | openssl x509 -noout -enddate
+```
+**You should see:** `notAfter=` with the new date. **If not:** it still shows the old date: wait a minute and repeat; check the Secret name in the Ingress (step 9.3); as a last step restart Traefik: `sudo kubectl -n kube-system rollout restart deploy/traefik` (this briefly interrupts all sites on this Traefik; **Not tested**). If it shows "TRAEFIK DEFAULT CERT", the Secret name is wrong or the Secret is missing. Also check the API name with `-servername config-api.<DOMAIN>`.
+
+**Alternative: cert-manager.** cert-manager is a cluster add-on that gets and renews Let's Encrypt certificates by itself, so there is no manual renewal. It needs to be installed in the cluster (check: `sudo kubectl get crd | grep cert-manager`; nothing printed means it is not installed), and it needs a way to prove the domain: **DNS-01** (it writes a DNS record, needs access to your DNS) or **HTTP-01** (Let's Encrypt must reach your node from the internet on port 80, which an on-premise test network often cannot). It is **not** in the manifests. **Not tested.** Consider it when you move toward production.
+
+**The API also validates Keycloak tokens over HTTPS** (a different certificate, the one of Keycloak). If Keycloak uses a public Let's Encrypt certificate, the API image already trusts it, and **no extra CA is needed** (section 6). A private CA would need a change that is not in the manifests.
+
+**Fallback only: a self-signed certificate.** If you have no Let's Encrypt files yet, you can make a self-signed one with `openssl req -x509 -newkey rsa:2048 -nodes -days 365 -keyout privkey.pem -out fullchain.pem -subj "/CN=config-ui.<DOMAIN>" -addext "subjectAltName=DNS:config-ui.<DOMAIN>,DNS:config-api.<DOMAIN>"`, and then continue at step 9.2. Every browser and every application PC must trust it by hand, and the .NET client refuses it unless the PC trusts it. Use it for a quick look only. **Not tested.**
+
+**Other things Traefik may do.** If an Ingress has **no** TLS Secret, or the named Secret is missing, Traefik serves its own self-signed "TRAEFIK DEFAULT CERT". It does not match your names, so a wrong Secret name looks like a certificate warning, not like an error. Test with `curl -k` only. Plain HTTP (option D) and a LoadBalancer Service for the API (option E) are described next; they are not the default.
 
 ### Option D (plain HTTP) and E (LoadBalancer): patches
 
@@ -826,7 +863,7 @@ Only if you chose them. Add to the `patches:` list in the overlay (section 10). 
 **Option E and port 8081.** k3s's built-in load balancer (ServiceLB) opens the Service port on the node itself. Traefik already holds ports 80 and 443 there, so a LoadBalancer Service on port 80 would clash with it (pending or failing). The patch
 therefore uses port 8081; call the API as `http://172.18.158.21:8081/v1/...`. Pick another free port if 8081 is taken (the PostgreSQL Service already holds 5432 on the same address). Note that the UI proxy (`UI_API_UPSTREAM`) uses the **cluster** address on port 80 (`configuration-api.<namespace>.svc.cluster.local:80`); with this patch change it to `:8081`.
 
-Then skip step 9.1 (no TLS secrets) and use `http://` instead of `https://` in this guide (and in Keycloak). **Not tested.**
+Then skip steps 9.1 to 9.4 (no TLS secret) and use `http://` instead of `https://` in this guide (and in Keycloak). **Not tested.**
 Option E also needs its own NetworkPolicy rule for the traffic from outside (section 13). **If you get a timeout, check the NetworkPolicy (section 13).**
 
 ---
@@ -846,8 +883,9 @@ removes the two External Secrets (you made the Secrets by hand). The image names
 | `<VERSION>` (twice, the `newTag` lines) | the release version from section 4, for example `0.3.0`. Or use `digest: sha256:...` instead of `newTag` |
 | `<GITHUB_OWNER>` (twice, the `newName` lines) | the GitHub user or organization (lower case) that published the images, section 4. Example result: `ghcr.io/acme-corp/botto-config-api` |
 | `REPLACE_KEYCLOAK_HOST/realms/REPLACE_REALM` (twice) | the exact issuer from section 2, **after** the `https://` that is already there: `<KEYCLOAK_HOST>`, then the `/auth` prefix if you have one, then `/realms/<REALM>`. Example: `keycloak.test.local/realms/configuration-test` (or `keycloak.test.local/auth/realms/configuration-test`) |
-| `REPLACE_API_HOST` (twice) | `<API_HOST>` |
-| `REPLACE_UI_HOST` (twice) | `<UI_HOST>` |
+| `REPLACE_API_HOST` (twice) | `config-api.<DOMAIN>`, with your real domain in place of `<DOMAIN>`, for example `config-api.example.org` (the real names come later) |
+| `REPLACE_UI_HOST` (twice) | `config-ui.<DOMAIN>`, for example `config-ui.example.org` |
+| `REPLACE_TLS_SECRET_NAME` (twice) | `<TLS_SECRET_NAME>`, the name you used in step 9.2, for example `configuration-tls`. With two Secrets (one certificate per name), give each Ingress its own name (step 9.3) |
 | `newName` for another registry | only if you do **not** use GHCR (section 4, options b and c) |
 
 Settings the overlay already sets, and what they mean:
@@ -1071,18 +1109,18 @@ refuses; check it from the node with `curl` and from the Keycloak side. If the p
 
 ### Step 12.3. Through the front door (Ingress)
 
-Make sure `<UI_HOST>` and `<API_HOST>` resolve to `172.18.158.21`, the node address that Traefik uses (DNS or hosts file, section 9). Then, from your PC:
+Make sure `config-ui.<DOMAIN>` and `config-api.<DOMAIN>` resolve to `172.18.158.21`, the node address that Traefik uses (DNS or hosts file, section 9). Then, from your PC:
 
 ```bash
-curl -k -s -o /dev/null -w "ui: %{http_code}\n"            https://<UI_HOST>/ui-health
-curl -k -s -o /dev/null -w "ui config: %{http_code}\n"     https://<UI_HOST>/config.json
-curl -k -s -o /dev/null -w "api no token (401): %{http_code}\n" https://<API_HOST>/v1/runtime/configuration
-curl -k -s -o /dev/null -w "api health on front door (404): %{http_code}\n" https://<API_HOST>/health/ready
+curl -k -s -o /dev/null -w "ui: %{http_code}\n"            https://config-ui.<DOMAIN>/ui-health
+curl -k -s -o /dev/null -w "ui config: %{http_code}\n"     https://config-ui.<DOMAIN>/config.json
+curl -k -s -o /dev/null -w "api no token (401): %{http_code}\n" https://config-api.<DOMAIN>/v1/runtime/configuration
+curl -k -s -o /dev/null -w "api health on front door (404): %{http_code}\n" https://config-api.<DOMAIN>/health/ready
 ```
-(`-k` skips the certificate check. Use it only for option B. Remove it for option A.)
+(`-k` skips the certificate check. With the Let's Encrypt certificate you do **not** need it: remove `-k`, and a certificate error then means the name or the Secret is wrong, step 9.3. Keep `-k` only for the self-signed fallback.)
 
 **You should see:** `200`, `200`, `401` (no token, which proves the API answers and checks tokens), and `404` (health is not published). The first one
-passes through the UI's nginx. `curl -k https://<UI_HOST>/config.json` shows five public values (`environmentName`, `environmentKind`, `keycloakUrl`, `realm`,
+passes through the UI's nginx. `curl -k https://config-ui.<DOMAIN>/config.json` shows five public values (`environmentName`, `environmentKind`, `keycloakUrl`, `realm`,
 `clientId`) and no secret.
 
 **If not:** `Could not resolve host`: DNS. `404 page not found` from Traefik: the Ingress host does not match the name you used (`sudo kubectl -n configuration-test describe ingress`).
@@ -1120,9 +1158,9 @@ A missing claim or role: the realm setup is not the one in the Keycloak guide, s
 
 ### Step 12.5. Sign in to the admin UI
 
-**Where:** your browser (on a PC that resolves `<UI_HOST>`).
+**Where:** your browser (on a PC that resolves `config-ui.<DOMAIN>`).
 
-1. Open `https://<UI_HOST>`. If you used option B, the browser shows a certificate warning once: accept it for this test (or import `tls.crt`).
+1. Open `https://config-ui.<DOMAIN>`. With the Let's Encrypt certificate the browser shows no warning. If it does, check the names and the Secret (steps 9.1 to 9.3); do not click through it.
 2. The page says "Signing you in..." and moves to Keycloak. Sign in as a user with the `platform-admin` role.
 3. You come back to the **Settings** page. The band at the top says **test**.
 
@@ -1139,7 +1177,7 @@ the registry knows the pair (step 11.4).
 **Where:** PowerShell, repository folder, on your PC.
 
 ```powershell
-$env:ConfigurationService__ApiBaseUrl = 'https://<API_HOST>'
+$env:ConfigurationService__ApiBaseUrl = 'https://config-api.<DOMAIN>'
 $env:ConfigurationService__Authority  = '<KEYCLOAK_BASE>/realms/<REALM>'
 $s = Read-Host 'client secret of billing-acme' -AsSecureString
 $env:ConfigurationService__ClientSecret = [System.Net.NetworkCredential]::new('', $s).Password
@@ -1148,8 +1186,8 @@ dotnet run --project samples/ConfigurationService.Client.Sample
 **You should see:** `Loaded <n> settings at revision <epoch>.<number>` and `Sample options: Greeting = ..., MaxItems = ...`. Change the value in the UI: the sample prints the new one within seconds.
 Stop it with Ctrl+C, then `Remove-Item Env:ConfigurationService__ClientSecret`.
 
-**If not:** read the word in brackets in the sample's message (see the [client manual](client-manual.md), section 16): `(Network)` or a TLS error: the PC does not trust the certificate of `<API_HOST>`
-(option B: import `tls.crt` into the Windows "Trusted Root Certification Authorities", or use option A); `(TokenRefused)`: wrong client or secret; `(AccessDenied)`: the registry does not know the pair.
+**If not:** read the word in brackets in the sample's message (see the [client manual](client-manual.md), section 16): `(Network)` or a TLS error: the PC does not trust the certificate of `config-api.<DOMAIN>`
+(with the Let's Encrypt certificate this should not happen: check steps 9.1 to 9.3; only the self-signed fallback needs the certificate imported into the Windows "Trusted Root Certification Authorities"); `(TokenRefused)`: wrong client or secret; `(AccessDenied)`: the registry does not know the pair.
 **Not tested** against a real cluster.
 
 ---
@@ -1201,7 +1239,7 @@ First check the real label: `sudo kubectl -n kube-system get pods --show-labels 
 The database is the only thing that holds your data. Pods, Secrets and manifests can be rebuilt. Back up the `configuration` database.
 
 **Why backups matter more here.** PostgreSQL's data is on the one node's disk (`local-path`, reclaim policy `Delete`, step 3.4). A dead disk, a deleted claim or a reinstalled node loses it. So: make dumps,
-**copy them off the node** (another server, a backup share, object storage; the dump holds all your settings, so protect it like a secret), and test a restore (step 14.2). Consider `Retain` on the PostgreSQL volume (step 3.4, open question 4).
+**copy them off the node** (another server, a backup share, object storage; the dump holds all your settings, so protect it like a secret), and test a restore (step 14.2). `Retain` on the PostgreSQL volume (step 3.4) is advice for **before production**, after the talk with IT (open question 3).
 
 **Where:** the node. The dump file contains **all settings and the history**. Treat it like a secret: store it with tight permissions, never in git.
 
@@ -1374,7 +1412,7 @@ Optional, for a safer plain reboot: turn on graceful node shutdown in the kubele
 **1. The PostgreSQL Service is a LoadBalancer.** On your cluster the `postgres` Service in `databases` is of type `LoadBalancer`, with the node address (**From the owner's cluster output**). So the database port is reachable at **`172.18.158.21:5432`** from the
 network **outside** the cluster, not only from pods. Why this matters: anyone on that network can try to guess passwords of **every** role in the server (the admin `postgres` role included), and
 all databases on it are exposed to those guesses, not only `configuration`. The `configuration` service does not need this: it uses the cluster name `postgres.databases.svc.cluster.local`, which stays
-inside the cluster. **The API must always use that in-cluster address, never `172.18.158.21:5432`.** This guide changes nothing here. **Recommended goal: `ClusterIP` (item 5) as soon as you know who uses the outside address.** Items 2 to 4 are only partial steps for the time before that. Order (the owner decides, **open question 5**):
+inside the cluster. **The API must always use that in-cluster address, never `172.18.158.21:5432`.** This guide changes nothing here. **The owner keeps the Service as it is for now (a LoadBalancer). IT will handle it later. Do not change it now.** Everything below is a **later security task (before production, for IT)**; it is kept here so that the explanation is not lost. Nothing in this deploy flow depends on the outside address: the API and the jobs use only `postgres.databases.svc.cluster.local:5432`. Recommended goal for later: `ClusterIP` (item 5). Items 2 to 4 are only partial steps. Order (**open question 4**):
    1. **First find out who uses the outside address** (other applications, admin tools such as a desktop database client, backups, other namespaces). Look at the PostgreSQL log, `sudo kubectl -n databases logs postgres-0 | grep -i connection`, or ask your colleagues. The `grep connection` only finds something if PostgreSQL has `log_connections` turned on; if it is off, the log shows nothing and that proves nothing. (**Not tested.**)
    2. **Limit the allowed source addresses on the Service itself** with `spec.loadBalancerSourceRanges`. k3s's built-in load balancer (ServiceLB) honours it, and use inside the cluster through the ClusterIP address is not affected. Put in the address of every admin PC or server that needs the outside port (the example shows one):
       ```bash
@@ -1413,7 +1451,7 @@ inside the cluster. **The API must always use that in-cluster address, never `17
 **2. Never reuse the dev secrets.** The dev passwords, the dev client secrets and the dev test-user passwords are placeholders for a PC. They must not appear in test or
 production. Production secrets are made new for the production realm ([deploy/README.md](../../deploy/README.md), "Before production"). The test secrets in this guide are new ones too.
 
-**3. TLS.** Use HTTPS for the UI and the API (section 9). Without it, tokens, settings and the sign-in code travel in the clear. A self-signed certificate protects the data but trains people to click through warnings: use your internal CA when you can.
+**3. TLS.** Use HTTPS for the UI and the API (section 9), with the Let's Encrypt certificate. Without it, tokens, settings and the sign-in code travel in the clear. Keep `privkey.pem` private (permissions 600, never printed, never in git), and renew before the 90 days end (step 9.4). A self-signed certificate trains people to click through warnings.
 Add HSTS (a header that tells browsers to always use HTTPS) at the ingress for production (**Not tested**; the UI container does not send it on purpose).
 
 **4. Least privilege for the roles.** Three different logins, so a bug or leak in one part gives only that part's rights. The API cannot change or delete history. The retention job can only delete old history. Only
@@ -1438,7 +1476,7 @@ Production follows the same pattern. Create a new overlay `deploy/k8s/overlays/p
 | Secrets | by hand (`sudo kubectl create secret`) | from Key Vault or your approved secret store (the base `externalsecret.yaml` is written for it), and generated new. **Never** copied from test or dev |
 | Database | a role set in the shared test PostgreSQL | its own database (best: its own server), backups scheduled and tested, the service **not** exposed with a LoadBalancer |
 | Images | version tag | digest (`sha256:...`) |
-| TLS | self-signed or internal CA | internal CA or cert-manager, HSTS |
+| TLS | Let's Encrypt certificate in a Secret, renewed by hand every 90 days | Let's Encrypt or an internal CA, ideally with cert-manager for automatic renewal, HSTS |
 | Replicas | API 2, UI 2 | API 3 (as the prod overlay), UI 2 or more, pod anti-affinity by node, PDB for the UI |
 | Keycloak | test realm, `configuration-verify` allowed for a check | no `configuration-verify`, no test users with passwords, exact HTTPS redirect URIs ([Keycloak guide](keycloak-guide.md), section 3) |
 | Organization claims | OFF | OFF until the evidence in `docs/keycloak/README.md` and the owner's confirmation |
@@ -1482,9 +1520,9 @@ Useful commands: `sudo kubectl -n configuration-test get events --sort-by=.lastT
 - Storage: the `Retain` patch of the PostgreSQL volume (3.4), a restore after the node's disk is lost, and the `sudo kubectl drain` workarounds on one node (section 15).
 - Sharing GHCR packages: setting them to public, linking them to a repository, and the private pull secret (option (a2)) were written from GitHub's documentation and not run.
 - Remote `kubectl` from a PC with a copy of `k3s.yaml` (section 0).
-- `loadBalancerSourceRanges`, the NodePort check, `allocateLoadBalancerNodePorts: false` and the `ClusterIP` patch on the `postgres` Service, and the outside test (section 16), graceful node shutdown settings (section 15), the Traefik pod-label hardening of the NetworkPolicy and the option E rule (section 13), and the Traefik body-limit Middleware (section 13).
+- (Later security task for IT, not part of the deploy.) `loadBalancerSourceRanges`, the NodePort check, `allocateLoadBalancerNodePorts: false` and the `ClusterIP` patch on the `postgres` Service, and the outside test (section 16), graceful node shutdown settings (section 15), the Traefik pod-label hardening of the NetworkPolicy and the option E rule (section 13), and the Traefik body-limit Middleware (section 13).
 - Traefik with the service: the Ingress objects, TLS, and the long-lived change stream (SSE) through Traefik.
-- TLS secrets (options A and B), cert-manager (option C), plain HTTP (D), LoadBalancer Service (E). Whether browsers allow the admin UI sign-in over plain HTTP (expected not to).
+- The Let's Encrypt steps 9.1 to 9.4 (the `openssl` checks, the TLS Secret, the renewal command, Traefik picking up the new Secret, the served-date check), cert-manager, the self-signed fallback, plain HTTP (D), LoadBalancer Service (E). Whether browsers allow the admin UI sign-in over plain HTTP (expected not to).
 - A Keycloak with a private CA certificate. (The needed change in the pod is not in the manifests.)
 - PostgreSQL steps on **your** server: version, `pg_hba.conf` rules, `\password`, the `postgres` Service name and port, a possible NetworkPolicy in `databases`, a `postgres` login that needs a password.
 - `pg_dump`, `pg_restore`, the restore test, the real restore, and the `rotate-epoch` Job built with `sed` from the CronJob.
@@ -1504,11 +1542,19 @@ Useful commands: `sudo kubectl -n configuration-test get events --sort-by=.lastT
 
 ## 20. Open questions for the owner
 
-These need a decision from you. None blocks reading this guide, but each blocks one step. **The registry question is answered:** GitHub Container Registry (ghcr.io) with public images (section 4, option (a)).
+The owner has answered the questions in the first list. The second list is what is still open. None blocks reading this guide.
 
-1. **Host names (`<UI_HOST>` and `<API_HOST>`).** Choices: (a) two names, for example `config-admin.<your domain>` and `config-api.<your domain>`; (b) one name for both. **I recommend (a)**: it is closest to production, and a later split is easy. IT must create the DNS records to `172.18.158.21` (or you edit hosts files for a quick test). Needed for: section 9, step 10.1, Keycloak (section 6).
-2. **Certificate approach.** Choices: (A) a certificate from your internal CA; (B) a self-signed certificate; (C) cert-manager (check: `sudo kubectl get crd | grep cert-manager`). **I recommend (A) if the company has a CA, else (B) for the first test only**, and (C) later toward production. Needed for: step 9.1.
-3. **Namespace name.** I propose `configuration-test`, separate from `databases`. Choices: keep it (I recommend), or rename it (then change it in the overlay, in `UI_API_UPSTREAM`, and in every command). Needed for: section 5.
-4. **Make the PostgreSQL volume `Retain`?** Today the reclaim policy is `Delete`: deleting the claim deletes the data. Choices: (a) patch the PostgreSQL volume to `Retain` (step 3.4); (b) leave it and rely on off-node backups only. **I recommend (a), together with off-node backups.** It changes a shared resource, so it is your decision.
-5. **When to change the `postgres` Service to `ClusterIP`.** Today it listens on `172.18.158.21:5432` for the whole network. Choices: (a) change it to `ClusterIP` now, after you check that nobody outside uses it; (b) first limit the allowed addresses with `loadBalancerSourceRanges` (or a network firewall outside the node), change to `ClusterIP` later; (c) leave it. **I recommend (a): `ClusterIP` as soon as you know who uses it outside** (step 16, item 1). The source ranges are only a partial step: they do not close the NodePort (step 16, point 1, item 2). Use (b) only for a short time while you find the users. It affects the other users of that database server.
-6. **Where do the off-node backups go?** Choices: another server by `scp`, a backup share, object storage. I recommend whatever your company already uses for backups; tell me which and I will write the exact command. Needed for: step 14.1.
+**Decided by the owner (no longer open):**
+- **Host names:** two names, one for the UI (`config-ui.<DOMAIN>`) and one for the API (`config-api.<DOMAIN>`), both to `172.18.158.21`. The real names will come later.
+- **Certificate:** the owner's existing Let's Encrypt certificate (section 9, steps 9.1 to 9.4).
+- **Namespace:** `configuration-test`.
+- **PostgreSQL Service:** stays a LoadBalancer for now. IT will handle it later.
+- **Registry:** GitHub Container Registry, public images (section 4).
+
+**Still open:**
+
+1. **The real domain (`<DOMAIN>`).** You give it later. What happens then: IT creates the two DNS records to `172.18.158.21`, and you fill the names into the overlay (step 10.1) and Keycloak (section 6). Nothing else is needed from you before that.
+2. **Which Let's Encrypt files do you have?** Needed for: step 9.1. Choices: (a) one wildcard `*.<DOMAIN>` or one certificate with both names (one Secret); (b) one certificate per name (two Secrets). **I recommend (a)**, it is simpler to renew. Check with the `openssl` command in step 9.1. Also tell me who renews it and how (for example `certbot` on which server), so the renewal step 9.4 can name it.
+3. **Make the PostgreSQL volume `Retain`? (before production, with IT).** Today the reclaim policy is `Delete`: deleting the claim deletes the data. **I recommend `Retain` (step 3.4), together with off-node backups.** You will talk to IT later; nothing is done now.
+4. **Close the outside PostgreSQL port (before production, for IT).** Today `postgres` listens on `172.18.158.21:5432` for the whole network. This guide does not change it. **I recommend `ClusterIP` once IT knows who uses the outside address** (step 16, item 1). IT decides.
+5. **Where do the off-node backups go?** Choices: another server by `scp`, a backup share, object storage. I recommend whatever your company already uses for backups; tell me which and I will write the exact command. Needed for: step 14.1.

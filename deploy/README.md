@@ -114,7 +114,7 @@ Then:
 Not tested: the workflow has not run on GitHub (no push, no login, no registry). The two Docker builds were run locally and not pushed.
 
 ## Kubernetes layout
-Step-by-step guide for the on-premise test cluster (k3s, one node, Traefik, `local-path` storage; commands are written with `sudo kubectl`, to be run on the node): [docs/manual/deploy-kubernetes.md](../docs/manual/deploy-kubernetes.md). The test overlay holds placeholders for the image owner and version (`<GITHUB_OWNER>`, `<VERSION>`), the host names and the Keycloak issuer; its guide step 10.1 has a check that none is left.
+Step-by-step guide for the on-premise test cluster (k3s, one node, Traefik, `local-path` storage; commands are written with `sudo kubectl`, to be run on the node): [docs/manual/deploy-kubernetes.md](../docs/manual/deploy-kubernetes.md). The test overlay holds placeholders for the image owner and version (`<GITHUB_OWNER>`, `<VERSION>`), the host names (`config-ui.<DOMAIN>` and `config-api.<DOMAIN>`, real domain to come), the TLS Secret name (the existing Let's Encrypt certificate, guide steps 9.1 to 9.4) and the Keycloak issuer; its guide step 10.1 has a check that none is left.
 
 `deploy/k8s/base` (Deployment with 2 replicas, rolling update with zero unavailable, PDB, Service, Ingress, migration Job,
 retention CronJob, ExternalSecret placeholder) and `deploy/k8s/overlays/{dev,test,prod}` (namespace, image

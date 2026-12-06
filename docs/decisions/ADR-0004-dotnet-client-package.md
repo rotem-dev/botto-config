@@ -1,3 +1,5 @@
+> Note (2026-12-06): the NuGet package id is now Botto.Config.Client; the namespace and assembly stay ConfigurationService.Client. See docs/manual/publishing-nuget.md.
+
 # ADR 0004 — .NET client package (ConfigurationService.Client)
 
 - Status: Accepted
