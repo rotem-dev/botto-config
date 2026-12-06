@@ -369,7 +369,7 @@ copy** that was not made with the Fork button works as it is. If a company reall
 
 1. Create the nuget.org account and turn on two-factor sign-in (section 4, step 1).
 2. Decide the package id (section 2) and change `<PackageId>` in the csproj, before the first tag. **Hard check (nuget.org only; the workflow skips it for other feeds):** do not push the first
-   tag while `<PackageId>` is still `ConfigurationService.Client`. That id belongs to someone else on nuget.org, so the push would fail
+   tag while `<PackageId>` is still `ConfigurationService.Client` (in any letter case; the workflow stops the release in that case). That id belongs to someone else on nuget.org, so the push would fail
    (or a consumer could restore the wrong package).
 3. Create the nuget.org API key for that id (section 4, Way A).
 4. On GitHub add the environment secret `NUGET_API_KEY` in the environment `nuget` (step 5; not a repository secret).
