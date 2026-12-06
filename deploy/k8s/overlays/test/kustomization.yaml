@@ -43,7 +43,7 @@ configMapGenerator:
       # configuration-api.<namespace>.svc.cluster.local:80  (namespace as above; "cluster.local" is the k3s default)
       - UI_API_UPSTREAM=configuration-api.configuration-test.svc.cluster.local:80
 patches:
-  # No External Secrets Operator on this cluster: the two Secrets are created by hand (guide, section 6).
+  # No External Secrets Operator on this cluster: the two Secrets are created by hand (guide, section 8).
   - target: {kind: ExternalSecret, name: configuration-db}
     patch: |-
       $patch: delete

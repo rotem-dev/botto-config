@@ -1,5 +1,5 @@
 # Forward-only migrations run BEFORE each rollout (never by API replicas). The MigrationRunner takes a
-# PostgreSQL advisory lock, so an accidental double run is safe. ASSUMPTION: entry point `--job migrate`.
+# PostgreSQL advisory lock, so an accidental double run is safe.
 # Jobs are immutable: delete the previous Job before applying a new release (see deploy/README.md).
 apiVersion: batch/v1
 kind: Job

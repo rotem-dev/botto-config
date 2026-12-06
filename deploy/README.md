@@ -4,7 +4,7 @@ Images, local compose, CI and Kubernetes (kustomize) for the Configuration API a
 every credential is a dev-only placeholder or a Key Vault reference.
 
 ## Entry points, health and config keys used by the manifests (confirmed in the code)
-| Area | Assumed | Used in |
+| Area | Value | Used in |
 |---|---|---|
 | Job entry points | `dotnet ConfigurationService.Api.dll --job migrate`, `--job retention`, `--job registry-sync` and `--job rotate-epoch` (same image; confirmed in JobRunner.cs) | migration Job, CronJob, compose `migrate` |
 | Health | `GET /health/live` (process) and `GET /health/ready` (repository + recent dispatcher poll, ADR-0003), also `/healthz` and `/readyz`; answered only on the operations port 9090 (404 on 8080) | Deployment probes, compose healthcheck |
@@ -91,9 +91,9 @@ Each image gets two tags: the version (`0.3.0`) and `sha-<12 characters of the c
 `contents: read` and `packages: write`. Release images are built without the GitHub Actions build cache.
 
 The registry comes from the repository variable `IMAGE_REGISTRY` (default `ghcr.io`). For ghcr.io the built-in `GITHUB_TOKEN` is used. For any other registry you **must** set the variable
-`IMAGE_REGISTRY_USERNAME` and the secret `IMAGE_REGISTRY_PASSWORD`; the run fails with a clear message if either is empty, and `GITHUB_TOKEN` is never sent to another registry.
+`IMAGE_REGISTRY_USERNAME` and the secret `IMAGE_REGISTRY_PASSWORD` (store it as a secret of the environment `images`, not as a repository secret: a repository secret can be read by any workflow on any branch and so bypasses the reviewer gate); the run fails with a clear message if either is empty, and `GITHUB_TOKEN` is never sent to another registry. For ghcr.io the push uses `GITHUB_TOKEN`, so the environment mostly prevents accidents there; the tag ruleset and branch protection matter more.
 
-**Registry decision (owner): GitHub Container Registry (ghcr.io) with public images.** The image path is built from the account that owns the repository (`github.repository_owner`, lower case), so the same workflow serves the owner's personal account and a company organization: no account name is written into the workflow or the manifests. The overlay `deploy/k8s/overlays/test` uses the placeholders `ghcr.io/<GITHUB_OWNER>/botto-config-api` and `...-admin-ui` with the tag `<VERSION>`; fill them in (step 10.1 of the Kubernetes guide). The image-name label `org.opencontainers.image.source` points GitHub to the repository, which links each package to it.
+**Registry decision (owner): GitHub Container Registry (ghcr.io) with public images.** The image path is built from the account that owns the repository (`github.repository_owner`, lower case), so the same workflow serves the owner's personal account and a company organization: no account name is written into the workflow or the manifests (the NuGet package metadata does contain the owner's GitHub account name, `rotem-dev`; that is intended and is not a personal name). The overlay `deploy/k8s/overlays/test` uses the placeholders `ghcr.io/<GITHUB_OWNER>/botto-config-api` and `...-admin-ui` with the tag `<VERSION>`; fill them in (step 10.1 of the Kubernetes guide). The image-name label `org.opencontainers.image.source` points GitHub to the repository, which links each package to it.
 
 **Forks.** A private copy that was not made with the GitHub Fork button works as it is. A real GitHub fork skips both release workflows unless you set the repository variable `ALLOW_FORK_RELEASE` to `true`.
 

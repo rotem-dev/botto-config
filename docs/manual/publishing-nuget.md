@@ -163,14 +163,16 @@ Do this part first. It is the public home of the package.
    - Glob pattern: your package name (for example `Botto.ConfigurationService.Client`). Do not use `*`. The key then works for this package only.
    - Set an expiry (for example 365 days). Put the renewal date in your calendar. Create the key and copy it at once. nuget.org shows it only one time.
    - (A key for a package that does not exist yet needs the scope to push new packages and a matching glob. This is how the first publish works.)
-   - On GitHub open the repository, then Settings, Secrets and variables, Actions, "New repository secret". Name `NUGET_API_KEY`. Paste the key.
+   - On GitHub open the repository, then Settings, Environments, `nuget`, "Add environment secret". Name `NUGET_API_KEY`. Paste the key.
+     Do **not** use a repository secret: any workflow on any branch can read a repository secret, which bypasses the reviewer gate of the
+     environment. An environment secret is given only to a job that runs in that environment, after the reviewer approves.
      Never put the key in a file, a chat or a log.
 
    **Way B: Trusted Publishing (no long-lived key).** The workflow asks GitHub for a short proof of identity, and nuget.org gives back a key
    that lasts one hour. No secret is stored. This is described on the Microsoft page
    https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing (read on 2026-12-06). In short:
    - On nuget.org open your name, then "Trusted Publishing", and add a policy: repository owner (`rotem-dev`), repository (`botto-config`),
-     workflow file name only (`release-nuget.yml`), and optionally a GitHub "environment" name. Choose the scopes and the package glob.
+     workflow file name only (`release-nuget.yml`), and the GitHub "environment" name: set it to `nuget`, so that only the approved publish job can get a key. Choose the scopes and the package glob.
    - In the workflow, the job `publish-nugetorg` needs `permissions: id-token: write`, and a step `uses: NuGet/login` with your nuget.org
      profile name (not your email). That step gives the temporary key, which `dotnet nuget push` then uses. The exact lines are in a
      comment inside `.github/workflows/release-nuget.yml`, in the job `publish-nugetorg`. Put the profile name in a variable `NUGET_USER`.
@@ -285,7 +287,7 @@ service. Check the current Microsoft pages (search "Azure Artifacts NuGet") befo
 
    (Azure Artifacts ignores the key value. The word is a required placeholder.)
 5. **Publish from GitHub Actions.** Create a personal access token in Azure DevOps (User settings, "Personal access tokens") with the scope
-   **Packaging: Read & write**. Set an expiry. Store it as the GitHub secret `AZURE_ARTIFACTS_PAT`, and put the feed address (the `index.json` address from step 2) in the
+   **Packaging: Read & write**. Set an expiry. Store it as an environment secret `AZURE_ARTIFACTS_PAT` in the environment `nuget` (not as a repository secret), and put the feed address (the `index.json` address from step 2) in the
    repository variable `AZURE_ARTIFACTS_FEED_URL`. Set `PACKAGE_FEED` to `azure`. (A real GitHub fork must also set `ALLOW_FORK_RELEASE` to `true`.) The job `publish-azure` in `release-nuget.yml` adds the
    feed as a source (without a password) and pushes the `.nupkg`. The token reaches NuGet only through the environment variable `NuGetPackageSourceCredentials_azure`. It is never printed and never written to a file or to the command line.
 6. **Consumers.**
@@ -340,20 +342,24 @@ is not written in the workflows. It comes from `<PackageId>` in the csproj.
 | Release NuGet | a tag like `v0.3.0` is pushed | pack and publish to the chosen feed |
 | Release NuGet | you run it by hand ("Run workflow") | pack only (a dry run). The package is a downloadable artifact. Nothing is published. |
 
-**Settings** (GitHub: Settings, Secrets and variables, Actions). Set them as repository secrets and variables.
+**Settings.** Set the variables as repository variables (Settings, Secrets and variables, Actions, Variables). Set the secrets as **environment
+secrets** (Settings, Environments): `NUGET_API_KEY` and `AZURE_ARTIFACTS_PAT` in the environment `nuget`, and `IMAGE_REGISTRY_PASSWORD` in the environment `images`.
+Do not make them repository secrets: a repository secret can be read by any workflow on any branch, which bypasses the reviewer gate.
 
 | Name | Kind | Needed for | Value |
 |---|---|---|---|
 | `PACKAGE_FEED` | variable | all | `nugetorg` (the default when not set), `github` or `azure` |
-| `NUGET_API_KEY` | secret | `nugetorg` | the nuget.org API key (section 4) |
+| `NUGET_API_KEY` | environment secret (`nuget`) | `nugetorg` | the nuget.org API key (section 4) |
 | `AZURE_ARTIFACTS_FEED_URL` | variable | `azure` | the feed `index.json` address (section 6) |
-| `AZURE_ARTIFACTS_PAT` | secret | `azure` | Azure DevOps token, scope Packaging read and write |
+| `AZURE_ARTIFACTS_PAT` | environment secret (`nuget`) | `azure` | Azure DevOps token, scope Packaging read and write |
 | `ALLOW_FORK_RELEASE` | variable | a real GitHub fork | `true` lets the release workflows run in a real fork (see below) |
 | (none) | | `github` | uses the built-in `GITHUB_TOKEN` |
 
 The publish jobs run in the environment `nuget`. This environment is **required**: create it (Settings, Environments) and set
 (a) a required reviewer, so that every publish waits for your approval, and (b) a deployment rule "Selected branches and tags" with the
 tag rule `v*`, so that only version tags can publish. The image release workflow uses the same settings for its environment `images`.
+For ghcr.io the images are pushed with the built-in `GITHUB_TOKEN`, not with a stored secret. So for GHCR the environment `images` mostly
+prevents accidents. The tag ruleset and the branch protection (below) matter more.
 
 **Forks.** A real GitHub fork (made with the Fork button) skips the release workflows, so that a stray fork never publishes. A **private
 copy** that was not made with the Fork button works as it is. If a company really uses a fork, set the repository variable
@@ -366,7 +372,7 @@ copy** that was not made with the Fork button works as it is. If a company reall
    tag while `<PackageId>` is still `ConfigurationService.Client`. That id belongs to someone else on nuget.org, so the push would fail
    (or a consumer could restore the wrong package).
 3. Create the nuget.org API key for that id (section 4, Way A).
-4. On GitHub add the secret `NUGET_API_KEY`.
+4. On GitHub add the environment secret `NUGET_API_KEY` in the environment `nuget` (step 5; not a repository secret).
 5. Create the environments `nuget` and `images` (Settings, Environments). For each one add a required reviewer and the deployment
    rule "Selected branches and tags" with the tag rule `v*`.
 6. Add a tag ruleset (Settings, Rules, Rulesets) that limits who may create tags matching `v*`, and turn on branch protection for `main`

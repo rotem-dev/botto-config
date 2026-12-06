@@ -57,6 +57,7 @@ Run them from the **repository folder** (a copy of this repository on the node) 
 
 Things that go wrong with `sudo` (read once):
 - **Pipes.** `sudo` applies only to the command right after it. Put `sudo` before **each** `kubectl` in a pipe: `sudo kubectl ... | sudo kubectl apply -f -`. This guide already does.
+  Run `sudo -v` first, so that two `sudo` commands in one pipe do not both ask for the password at the same time.
 - **Redirects.** `> file` and `< file` are done by **your** shell, not by root. That is fine for reading and writing files in your own folders (the commands do this). Do not redirect into a folder that only root may write.
 - **Files you made.** `sudo kubectl` runs as root, and root can read your files (the secret files in step 8, the TLS files in step 9, the `/dev/shm` folder in option (b) of section 4). You do not need to change owners.
 - **Terminal commands.** `sudo kubectl exec -it ...` works (it has a terminal). If `sudo` asks for your password in the middle of a command that reads a file from `<`, run `sudo -v` first: it asks once and remembers it for a few minutes.
@@ -64,9 +65,16 @@ Things that go wrong with `sudo` (read once):
 - **Does `sudo kubectl` find the cluster?** On a k3s server the `kubectl` command is part of k3s and reads `/etc/rancher/k3s/k3s.yaml`, which only root may read. That is why `sudo` is needed.
   If `sudo kubectl get nodes` says `localhost:8080 was refused`, your `kubectl` is a separate program: use `sudo KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl ...` (**Not tested**).
 
-**The other way: `kubectl` on your own PC, without `sudo`.** Copy `/etc/rancher/k3s/k3s.yaml` from the node to your PC (for example `sudo cat /etc/rancher/k3s/k3s.yaml` on the node, then paste it into a file with tight permissions),
-and in the copy replace `https://127.0.0.1:6443` with `https://172.18.158.21:6443` (the node's address, **from the owner's cluster output**). Then run `export KUBECONFIG=<path of the copy>` and use plain `kubectl` (leave `sudo` out of every command).
-**That file is full cluster-admin access: keep it private, never commit it, and never copy it into a chat or a ticket.** (**Not tested.** The k3s API certificate lists the node's IP, so TLS should match; if `kubectl` complains
+**The other way: `kubectl` on your own PC, without `sudo`.** Copy `/etc/rancher/k3s/k3s.yaml` from the node to your PC. Do not `sudo cat` it and paste it. On the node make a private copy that you own, send it, and destroy it:
+
+```bash
+sudo install -m 600 -o "$USER" /etc/rancher/k3s/k3s.yaml ~/k3s.yaml
+# on your PC: scp <USER>@172.18.158.21:k3s.yaml <path in your user profile>
+shred -u ~/k3s.yaml        # on the node, after the copy arrived
+```
+On Windows, keep the file in your user profile only, never in a synced folder (OneDrive), and never commit it. In the copy replace `https://127.0.0.1:6443` with `https://172.18.158.21:6443` (the node's address, **from the owner's cluster output**). Then run `export KUBECONFIG=<path of the copy>` and use plain `kubectl` (leave `sudo` out of every command).
+**That file is full cluster-admin access: keep it private, never commit it, and never copy it into a chat or a ticket.**
+It holds a cluster-admin client certificate, and such a certificate cannot simply be revoked. For day-to-day work, a later step should be a namespace-limited identity (a ServiceAccount with a Role only in `configuration-test`). (**Not tested.** The k3s API certificate lists the node's IP, so TLS should match; if `kubectl` complains
 about the certificate name, tell the cluster admin.) Commands that read files in this repository need the repository on that PC.
 
 **PowerShell** is used only for the two check scripts in section 12 (`verify-tokens.ps1` and the sample). They run on your Windows PC.
@@ -124,7 +132,7 @@ sudo kubectl cluster-info
 
 **You should see:** the host name `blik-kubernetes-node` (**From the owner's cluster output**), one node of the same name `Ready`, and a `cluster-info` that points to this server.
 
-**If not:** if you are on another machine, stop and fix this first. If you use `kubectl` on your PC with a copied `k3s.yaml` (section 0), run `sudo kubectl config current-context` and `sudo kubectl cluster-info`: the address must be `https://172.18.158.21:6443`.
+**If not:** if you are on another machine, stop and fix this first. If you use `kubectl` on your PC with a copied `k3s.yaml` (section 0), run `kubectl config current-context` and `kubectl cluster-info` (plain `kubectl`, no `sudo`, on the PC): the address must be `https://172.18.158.21:6443`.
 If the current context says `docker-desktop`, you are talking to Docker Desktop on your PC, **not** your test server.
 
 To be extra safe, name the namespace with `-n` in every command (this guide does that), and look at the node name before each big step (steps 11 and 14).
@@ -263,6 +271,7 @@ sudo kubectl get pv -o custom-columns=NAME:.metadata.name,CLAIM:.spec.claimRef.n
 
 What this means for you:
 - The data is only on this one node's disk. If the disk dies, the data is gone. **Backups (section 14) are therefore not optional**, and the dumps must be stored **off the node**.
+- On newer local-path provisioners the folder may be in `.spec.local.path` instead of `.spec.hostPath.path`: if the `PATH` column is empty, use `sudo kubectl get pv <PV_NAME> -o yaml | grep -i path`.
 - Deleting the claim, or the PostgreSQL StatefulSet's claim, deletes the data. A safer setting is to switch **that volume** to `Retain`, so deleting the claim keeps the folder. This is the owner's decision (**open question 4**, section 20). The command (changes only that volume, not the data):
 
   ```bash
@@ -290,6 +299,8 @@ So **the address the service uses is `postgres.databases.svc.cluster.local:5432`
 
 Azure Arc is installed on this cluster (**From the owner's cluster output**: the namespaces `azure-arc`, `azure-arc-release`, `arc-workload-identity`). **Nothing in this guide changes it.** The service does not use it.
 If Arc, or another component, scrapes metrics from our pods: port 9090 of the API is open only to a namespace named `monitoring` (section 13), so such a scraper would be blocked. That is intended. Ask before changing it.
+
+**If not:** if the namespaces are missing, Arc is not installed; nothing in this guide depends on it, so go on. If Arc pods run in other namespaces, leave them as they are.
 
 ---
 
@@ -333,8 +344,8 @@ repository variable `IMAGE_REGISTRY` (default `ghcr.io`). So the same files work
    its page and use "Connect repository" (or "Link to repository"). Linking lets the repository's access rules apply to the package and shows the source.
    For an organization, an organization owner may also need to allow public packages first (organization settings, Packages). (**Not tested**: the workflow has not run on GitHub.)
 
-**Where to put `<GITHUB_OWNER>`:** the test overlay has two clear placeholders, `ghcr.io/<GITHUB_OWNER>/botto-config-api` and `...-admin-ui`, each with a `newTag` of `<VERSION>`. You fill them in step 10.1. Nothing in the repository
-names a person.
+**Where to put `<GITHUB_OWNER>`:** the test overlay has two clear placeholders, `ghcr.io/<GITHUB_OWNER>/botto-config-api` and `...-admin-ui`, each with a `newTag` of `<VERSION>`. You fill them in step 10.1. The NuGet package
+metadata does contain the owner's GitHub account name (`rotem-dev`); that is intended, and it is not a personal name. The manifests and workflows name no account.
 
 **The cluster pulls public images with no secret.** Check it, from the node:
 
@@ -437,7 +448,7 @@ When the token expires, pulls fail with `unauthorized` on **new** pods only: mak
 
 ## 5. Create the namespace
 
-**Where:** Admin shell.
+**Where:** the node.
 
 ```bash
 sudo kubectl create namespace configuration-test
@@ -507,7 +518,7 @@ role later, you must run the grant block of `002_grants.sql` again as `configura
 
 ### Step 7.1. Open psql inside the postgres pod
 
-**Where:** Admin shell.
+**Where:** the node.
 
 ```bash
 sudo kubectl exec -it postgres-0 -n databases -- psql -U postgres
@@ -597,7 +608,7 @@ Leave psql with `\q`.
 
 ### Step 7.6. Check that each role can log in over the network (passwords typed at a hidden prompt)
 
-**Where:** Admin shell. This goes through the cluster name that the API will use, so it also proves the name and the password rules. Each command asks for the role's
+**Where:** the node. This goes through the cluster name that the API will use, so it also proves the name and the password rules. Each command asks for the role's
 password (not shown).
 
 ```bash
@@ -627,11 +638,13 @@ The database host is the cluster DNS name `postgres.databases.svc.cluster.local`
 
 ### Step 8.1. Write the secret files (tight permissions, outside the repository)
 
-**Where:** Admin shell. `read -rsp` asks for a value and shows nothing; `printf` writes it into a file. The value is never printed and not saved in the history.
+**Where:** the node. `read -rsp` asks for a value and shows nothing; `printf` writes it into a file. The value is never printed and not saved in the history.
 
 ```bash
 OLD_UMASK=$(umask); umask 077
-mkdir -p ~/configuration-test-secrets && cd ~/configuration-test-secrets
+# A private folder in memory (/dev/shm: never reaches the disk). If there is no /dev/shm, a private temp folder on disk is used instead.
+SECDIR=$(mktemp -d /dev/shm/configuration-test-secrets.XXXXXX 2>/dev/null || mktemp -d)
+cd "$SECDIR"
 HOST=postgres.databases.svc.cluster.local
 
 read -rsp 'Password of configuration_api: ' PW; echo
@@ -661,7 +674,7 @@ certificate that the API pod trusts, you may add `;SSL Mode=Require`. **Not test
 
 ### Step 8.2. Create the Secrets in the cluster
 
-**Where:** the same shell, same folder.
+**Where:** the same shell, same folder (`$SECDIR`).
 
 ```bash
 sudo kubectl -n configuration-test create secret generic configuration-db \
@@ -676,7 +689,7 @@ sudo kubectl -n configuration-test create secret generic configuration-keycloak-
 
 **You should see:** `secret/configuration-db created` and `secret/configuration-keycloak-sync created`.
 
-**If not:** `AlreadyExists`: delete it (`sudo kubectl -n configuration-test delete secret <name>`) and run the command again. `No such file or directory`: you are not in the secrets folder (`cd ~/configuration-test-secrets`)
+**If not:** `AlreadyExists`: delete it (`sudo kubectl -n configuration-test delete secret <name>`) and run the command again. `No such file or directory`: you are not in the secrets folder (`cd "$SECDIR"`)
 or step 8.1 did not finish. `namespaces "configuration-test" not found`: section 5. `Forbidden`: your account may not create Secrets here; ask the cluster admin.
 
 ### Step 8.3. Check them without showing them, then delete the files
@@ -692,12 +705,12 @@ sudo kubectl -n configuration-test get secret configuration-db configuration-key
 Now remove the files and go back to the repository folder:
 
 ```bash
-cd ~ && shred -u ~/configuration-test-secrets/* 2>/dev/null; rm -rf ~/configuration-test-secrets
+cd ~ && shred -u "$SECDIR"/* 2>/dev/null; rm -rf "$SECDIR"; unset SECDIR
 ```
 Keep the passwords only in your password manager.
 
-`shred` is best effort. On journaling file systems (ext4, XFS and others) and on SSDs it cannot promise that old copies are gone. Where you can, make the secret files in a memory
-folder instead (for example `/dev/shm/configuration-test-secrets` in step 8.1: it never reaches the disk). If `shred` is not found, `rm -rf` is the fallback.
+`shred` is best effort. On journaling file systems (ext4, XFS and others) and on SSDs it cannot promise that old copies are gone. Step 8.1 already makes the secret files in a memory
+folder (`/dev/shm`) where that exists, so they never reach the disk; only if there is no `/dev/shm` do they go to a temp folder on disk. If `shred` is not found, `rm -rf` is the fallback.
 
 **Good to know.** A Kubernetes Secret is only base64, not encryption. People who may read Secrets in this namespace can read the passwords.
 Give that right to as few people as possible. k3s can encrypt Secrets on disk (`--secrets-encryption` on the server; **Not tested**, ask the cluster admin).
@@ -755,11 +768,12 @@ the certificate here only matters for people and applications that call the API 
 
 ### Step 9.1. (Options A and B) Make the TLS secrets
 
-**Option B, self-signed.** Where: the node, in a throw-away folder outside the repository. These commands print no secret (only the public certificate details).
+**Option B, self-signed.** Where: the node, in a throw-away folder outside the repository (a private folder in memory, `/dev/shm`, where that exists). These commands print no secret (only the public certificate details).
 
 ```bash
 OLD_UMASK=$(umask); umask 077
-mkdir -p ~/configuration-test-tls && cd ~/configuration-test-tls
+TLSDIR=$(mktemp -d /dev/shm/configuration-test-tls.XXXXXX 2>/dev/null || mktemp -d)
+cd "$TLSDIR"
 openssl req -x509 -newkey rsa:2048 -sha256 -days 365 -nodes \
   -keyout tls.key -out tls.crt -subj "/CN=<UI_HOST>" \
   -addext "subjectAltName=DNS:<UI_HOST>,DNS:<API_HOST>"
@@ -768,16 +782,16 @@ umask "$OLD_UMASK"
 ```
 **You should see:** the subject, both names in the alternative-name list, and an end date a year away.
 
-**Option A, internal CA.** Ask IT for a certificate and key for both names (as `tls.crt`, with the full chain, and `tls.key`). Put them in the same folder.
+**Option A, internal CA.** Ask IT for a certificate and key for both names (as `tls.crt`, with the full chain, and `tls.key`). Put them in the same folder (`$TLSDIR`; make it first with the `mktemp` line above).
 
 Then, for both options:
 
 ```bash
 sudo kubectl -n configuration-test create secret tls configuration-api-tls      --cert=tls.crt --key=tls.key
 sudo kubectl -n configuration-test create secret tls configuration-admin-ui-tls --cert=tls.crt --key=tls.key
-cd ~ && shred -u ~/configuration-test-tls/tls.key; rm -rf ~/configuration-test-tls
+cd ~ && shred -u "$TLSDIR"/tls.key; rm -rf "$TLSDIR"; unset TLSDIR
 ```
-(`shred` is best effort on journaling disks and SSDs; use a memory folder such as `/dev/shm/configuration-test-tls` if you have one. For option A, run `umask "$OLD_UMASK"` after you copy the files in.)
+(`shred` is best effort on journaling disks and SSDs; that is why the folder is in memory where possible. For option A, run `umask "$OLD_UMASK"` after you copy the files in.)
 **You should see:** `secret/... created` twice. (If you chose option B and want to trust the certificate on your PCs, keep a copy of `tls.crt` before you delete the
 folder; it is the public part and needs no protection.) The names of the two secrets are what the manifests expect.
 
@@ -810,6 +824,7 @@ Only if you chose them. Add to the `patches:` list in the overlay (section 10). 
 therefore uses port 8081; call the API as `http://172.18.158.21:8081/v1/...`. Pick another free port if 8081 is taken (the PostgreSQL Service already holds 5432 on the same address). Note that the UI proxy (`UI_API_UPSTREAM`) uses the **cluster** address on port 80 (`configuration-api.<namespace>.svc.cluster.local:80`); with this patch change it to `:8081`.
 
 Then skip step 9.1 (no TLS secrets) and use `http://` instead of `https://` in this guide (and in Keycloak). **Not tested.**
+Option E also needs its own NetworkPolicy rule for the traffic from outside (section 13). **If you get a timeout, check the NetworkPolicy (section 13).**
 
 ---
 
@@ -821,7 +836,7 @@ removes the two External Secrets (you made the Secrets by hand). The image names
 
 ### Step 10.1. Edit the overlay
 
-**Where:** Admin shell, in the repository folder. Open `deploy/k8s/overlays/test/kustomization.yaml` in an editor and replace every `REPLACE_...`:
+**Where:** the node, in the repository folder. Open `deploy/k8s/overlays/test/kustomization.yaml` in an editor and replace every `REPLACE_...`:
 
 | Replace | With |
 |---|---|
@@ -912,7 +927,7 @@ The order matters. **The database tables must exist before the API starts.** The
 The manifests carry a label `app.kubernetes.io/component` on the Deployments (`api`, `ui`) and the CronJobs (`cron`). The `-l` selector below
 applies everything **except** those. The ServiceAccount, ConfigMaps, Services, Ingresses, NetworkPolicy and the migrate Job are in.
 
-**Where:** Admin shell, repository folder.
+**Where:** the node, repository folder.
 
 ```bash
 sudo kubectl -n configuration-test delete job configuration-migrate --ignore-not-found
@@ -1018,10 +1033,10 @@ and read its log (`Retention job finished: ran=True deleted=0 ...`).
 
 ### Step 12.1. Health, through a port-forward
 
-A **port-forward** opens a temporary tunnel from your PC to a pod. It needs no ingress. The ports below are 19090 and 18080, so they do not clash with a
+A **port-forward** opens a temporary tunnel from the node (where you run the command) to a pod. It needs no ingress. The ports below are 19090 and 18080, so they do not clash with a
 local development stack (which uses 8080, 9090 and 4200).
 
-**Where:** Admin shell. Terminal 1:
+**Where:** the node. Terminal 1:
 
 ```bash
 sudo kubectl -n configuration-test port-forward deploy/configuration-api 19090:9090 18080:8080
@@ -1047,6 +1062,9 @@ sudo kubectl -n configuration-test run kc-check --rm -i --restart=Never --image=
 ```
 **You should see:** `keycloak: 200`. (This uses a small public image; if your cluster cannot pull it, use any image that has `curl`.) The pod runs inside the
 namespace, so the NetworkPolicy of the API (which only limits traffic **to** the API) does not matter here. If you get a certificate error (`60`), your Keycloak uses a private CA: section 6.
+
+**If not:** `keycloak: 000` or a timeout: the pod cannot reach Keycloak (DNS, firewall or a wrong `<KEYCLOAK_BASE>`). `404`: the base or the realm name is wrong (check the `/auth` prefix and `<REALM>`). `401`, `403` or `5xx`: Keycloak or a proxy in front of it
+refuses; check it from the node with `curl` and from the Keycloak side. If the pod stays `Pending` or `ImagePullBackOff`, the cluster cannot pull the image: use any image that has `curl`.
 
 ### Step 12.3. Through the front door (Ingress)
 
@@ -1093,6 +1111,9 @@ Skip a variable by pressing Enter; that check is then reported as SKIP (never PA
 
 **You should see:** a list of PASS lines, and no FAIL. In the dev realm this gave `PASS=27 FAIL=0 SKIP=0`; for test, the count depends on which users you made. **Not tested**
 on the test realm. The file in `local-results/` holds only claim names and types (git-ignored): do not commit it. If the script cannot sign in with a cert error, your PC does not trust Keycloak's certificate.
+
+**If not:** a FAIL line names the check that failed. `invalid_client` or `401` when asking for a token: the client secret or the client name is wrong. `invalid_grant`: the test user or its password is wrong in the test realm.
+A missing claim or role: the realm setup is not the one in the Keycloak guide, so redo that part. A SKIP is not a pass. Fix the reason, then run the script again.
 
 ### Step 12.5. Sign in to the admin UI
 
@@ -1149,8 +1170,22 @@ A **request** is what the scheduler reserves for the pod. A **limit** is the mos
 this to `kube-system`, where **k3s runs Traefik**, so the rule is right for k3s) and from the UI pods; port 9090 only from a namespace named `monitoring`. The base file said `ingress-nginx`, which is wrong on k3s: with that
 value Traefik could not reach the API and every request would time out. This was changed (the test overlay patch; see the summary of changes). Egress (traffic out of the pods) is not limited.
 There is no policy on the UI pods, so Traefik may reach them. Whether the rules are **enforced** depends on k3s's built-in controller (kube-router): check it in step 3.3.
+The rule for port 8080 allows **the whole namespace `kube-system`**, not only Traefik. That is kept on purpose (simple and it works). **Hardening option:** add a `podSelector` with the label `app.kubernetes.io/name: traefik` next to the namespace selector, in the same `from` entry, so that only the Traefik pods may reach the API.
+First check the real label: `sudo kubectl -n kube-system get pods --show-labels | grep -i traefik`. (**Not tested.**) If you use option E (section 9), the API Service is reached from outside the cluster, so that path needs **its own rule** (for example an `ipBlock` for the client addresses on port 8080).
 
 - **Azure Arc and other scrapers.** Port 9090 (health and metrics) is open only to a namespace named `monitoring`, which does not exist on this cluster. If Azure Arc or another component should scrape our metrics, it would be blocked. That is intended; ask before you change it.
+- **Request size.** The base Ingress has the annotation `nginx.ingress.kubernetes.io/proxy-body-size: 1m`. **Traefik ignores it**, so on k3s it limits nothing. The API sets no body limit of its own (no `MaxRequestBodySize`, `KestrelServerLimits` or `RequestSizeLimit` in `src`), so the Kestrel default applies: **30,000,000 bytes (about 28.6 MB)**.
+  Optional hardening (**Not tested**): a Traefik Middleware that caps the request body at 1 MiB. Check the CRD first: `sudo kubectl get crd | grep middlewares` (Traefik 3 on k3s uses the group `traefik.io`; if you only see `traefik.containo.us`, use that group in `apiVersion`).
+  ```yaml
+  apiVersion: traefik.io/v1alpha1
+  kind: Middleware
+  metadata: {name: body-limit, namespace: configuration-test}
+  spec:
+    buffering:
+      maxRequestBodyBytes: 1048576
+  ```
+  Then add this annotation to the API Ingress: `traefik.ingress.kubernetes.io/router.middlewares: configuration-test-body-limit@kubernetescrd` (the form is `<namespace>-<name>@kubernetescrd`). Test with a body bigger than 1 MiB (expect `413`).
+  The change stream (SSE) is a response to a GET request without a body, so the request limit should not touch it. Still, this middleware also buffers responses, so test that the change stream still delivers events at once; if it hangs, remove the annotation. (**Not tested.**)
 - Kubelet probes come from the node itself. k3s's controller lets node traffic through, so port 9090 probes should work although the namespace `monitoring` does not exist. **Not tested.**
   If pods never become ready while the log looks healthy, test with the policy removed (`sudo kubectl -n configuration-test delete networkpolicy configuration-api`) to find out, then ask for help.
 - To check what applies: `sudo kubectl -n configuration-test get networkpolicy` and `sudo kubectl -n configuration-test describe networkpolicy configuration-api`.
@@ -1165,7 +1200,7 @@ The database is the only thing that holds your data. Pods, Secrets and manifests
 **Why backups matter more here.** PostgreSQL's data is on the one node's disk (`local-path`, reclaim policy `Delete`, step 3.4). A dead disk, a deleted claim or a reinstalled node loses it. So: make dumps,
 **copy them off the node** (another server, a backup share, object storage; the dump holds all your settings, so protect it like a secret), and test a restore (step 14.2). Consider `Retain` on the PostgreSQL volume (step 3.4, open question 4).
 
-**Where:** Admin shell. The dump file contains **all settings and the history**. Treat it like a secret: store it with tight permissions, never in git.
+**Where:** the node. The dump file contains **all settings and the history**. Treat it like a secret: store it with tight permissions, never in git.
 
 ### Step 14.1. Make a backup
 
@@ -1222,7 +1257,7 @@ a revision that is equal to or older than the one they hold **inside the same ep
 application that had seen revision 120 would ignore the restored revisions 101 to 120 and keep serving values that no longer exist, with no error. `rotate-epoch` gives the
 service a new epoch, so every client sees "a new generation" and reloads everything. **Run it once after every restore.**
 
-1. Stop the writers. **Where:** Admin shell.
+1. Stop the writers. **Where:** the node.
 
    ```bash
    sudo kubectl -n configuration-test scale deploy/configuration-api --replicas=0
@@ -1312,10 +1347,14 @@ But if the node reboots or is down, **everything is down**, including PostgreSQL
 
 **`sudo kubectl drain` can hang on one node.** `sudo kubectl drain blik-kubernetes-node --ignore-daemonsets --delete-emptydir-data` tries to evict the API pods. With only one node they have nowhere to go and the budget (`minAvailable: 1`) can make the drain wait forever
 (it prints `Cannot evict pod as it would violate the pod's disruption budget`). Ways out (**Not tested**), in the order I recommend:
-1. Do not drain: on a single node, `sudo reboot` (or stopping k3s) is simpler. Pods stop with their 60 s shutdown time and start again after the reboot.
-2. Or scale down first so nothing blocks: `sudo kubectl -n configuration-test scale deploy/configuration-api --replicas=0`, drain, do the work, then scale back to 2 (and `rollout status`).
+1. Do not drain, and just run `sudo reboot`. This is the simplest way, but it is not clean. Stopping the k3s service does **not** stop the pods (the containers keep running), so do not rely on that. On a reboot the pods may be killed without their normal shutdown wait,
+   because graceful node shutdown is off by default in the kubelet (the node agent). PostgreSQL recovers from its write-ahead log (WAL) after such a kill, but the stop is not clean.
+2. **Recommended before a planned reboot:** scale down first so nothing blocks and everything stops in order: `sudo kubectl -n configuration-test scale deploy/configuration-api --replicas=0` (and the UI the same way), drain, do the work, then scale back to 2 (and `rollout status`).
+   Stop the PostgreSQL pod the same way if you can (it is another team's StatefulSet: ask first).
 3. Or delete the budget for the maintenance and apply the overlay again afterwards: `sudo kubectl -n configuration-test delete pdb configuration-api`, then `sudo kubectl apply -k deploy/k8s/overlays/test`.
 After the node is back: `sudo kubectl uncordon blik-kubernetes-node` (only if you drained), and check section 12.1.
+
+Optional, for a safer plain reboot: turn on graceful node shutdown in the kubelet with the k3s settings `kubelet-arg: ["shutdown-grace-period=90s", "shutdown-grace-period-critical-pods=30s"]` in `/etc/rancher/k3s/config.yaml`, then restart k3s. (**Not tested.**)
 
 ### Roll back
 
@@ -1333,12 +1372,28 @@ After the node is back: `sudo kubectl uncordon blik-kubernetes-node` (only if yo
 network **outside** the cluster, not only from pods. Why this matters: anyone on that network can try to guess passwords of **every** role in the server (the admin `postgres` role included), and
 all databases on it are exposed to those guesses, not only `configuration`. The `configuration` service does not need this: it uses the cluster name `postgres.databases.svc.cluster.local`, which stays
 inside the cluster. **The API must always use that in-cluster address, never `172.18.158.21:5432`.** This guide changes nothing here. Recommended order (the owner decides, **open question 5**):
-   1. **First find out who uses the outside address** (other applications, admin tools such as a desktop database client, backups, other namespaces). Look at the PostgreSQL log, `sudo kubectl -n databases logs postgres-0 | grep -i connection`, or ask your colleagues. (**Not tested.**)
-   2. **Restrict it by a firewall** on the node (allow 5432 only from the addresses that need it, for example with `ufw` or your network firewall). This works for traffic that arrives from outside, which is what matters most.
-   3. **A NetworkPolicy in `databases`** that allows 5432 only from the namespaces that need it (`configuration-test` and the others you find). It is good for pod-to-pod traffic. **Check** that it works for outside traffic: k3s's ServiceLB (svclb) forwards the traffic on the node
-      with `iptables`, and kube-router's NetworkPolicy may not filter that traffic reliably. Test from a PC outside the cluster after you apply it: if it can still connect, the policy does not protect the outside path, and you need the firewall (2) or step 4. (**Not tested.**)
-   4. **Change the Service to `ClusterIP`** when you are ready and nobody outside needs it: `sudo kubectl -n databases patch svc postgres -p '{"spec":{"type":"ClusterIP"}}'`. This removes the outside port completely, so it is the strongest fix, and also the one that breaks outside users. Rollback:
-      patch it back to `LoadBalancer`. (**Not tested.**)
+   1. **First find out who uses the outside address** (other applications, admin tools such as a desktop database client, backups, other namespaces). Look at the PostgreSQL log, `sudo kubectl -n databases logs postgres-0 | grep -i connection`, or ask your colleagues. The `grep connection` only finds something if PostgreSQL has `log_connections` turned on; if it is off, the log shows nothing and that proves nothing. (**Not tested.**)
+   2. **Limit the allowed source addresses on the Service itself** with `spec.loadBalancerSourceRanges`. k3s's built-in load balancer (ServiceLB) honours it, and use inside the cluster through the ClusterIP address is not affected. Put in the address of every admin PC or server that needs the outside port (the example shows one):
+      ```bash
+      sudo kubectl -n databases patch svc postgres -p '{"spec":{"loadBalancerSourceRanges":["<ADMIN_IP>/32"]}}'
+      sudo kubectl -n databases get svc postgres -o jsonpath='{.spec.loadBalancerSourceRanges}{"\n"}'
+      ```
+      Rollback: `sudo kubectl -n databases patch svc postgres --type=json -p '[{"op":"remove","path":"/spec/loadBalancerSourceRanges"}]'`. (**Not tested.**)
+      **Why not a plain firewall on the node?** Plain `ufw` INPUT rules probably do **not** stop this traffic: ServiceLB uses a host port, and that traffic is rewritten (DNAT) and passes the FORWARD chain, not INPUT. Turning on `ufw` on a k3s node can also break pod and service traffic.
+      Do not turn it on here without a tested plan. A network firewall **outside** the node (the company firewall or a switch rule) is also fine, and it needs no change on the node.
+      **If the Service is managed by Helm or an operator**, the patch may be reverted at the next sync. Check first: `sudo kubectl -n databases get svc postgres -o jsonpath='{.metadata.labels}{"\n"}{.metadata.annotations}{"\n"}'`. A label `app.kubernetes.io/managed-by` (for example `Helm`) or a Helm annotation (`meta.helm.sh/release-name`) means: change it in the chart values or in the operator's resource instead, and tell its owner.
+   3. **Test it from a PC outside the cluster after any change** (the source ranges, a NetworkPolicy, or the Service type). This is not optional, because the in-cluster tests do not prove the outside path:
+      ```bash
+      # from an allowed PC (its address is in the list):  expect a connection
+      nc -vz 172.18.158.21 5432
+      # from a PC whose address is NOT in the list:        expect a timeout or "refused", never "succeeded"
+      nc -vz -w 5 172.18.158.21 5432
+      ```
+      (On Windows PowerShell: `Test-NetConnection 172.18.158.21 -Port 5432`, `TcpTestSucceeded` must be `True` from the allowed PC and `False` from another.) Also check that the service still works: the migration Job and the API pod reach `postgres.databases.svc.cluster.local:5432` as before (section 12.1, `ready: 200`). (**Not tested.**)
+   4. **A NetworkPolicy in `databases`** that allows 5432 only from the namespaces that need it (`configuration-test` and the others you find). It is good for pod-to-pod traffic. **Check** that it works for outside traffic: ServiceLB forwards the traffic on the node
+      with `iptables`, and kube-router's NetworkPolicy may not filter that traffic reliably. Use the test in item 3: if the outside PC can still connect, the policy does not protect the outside path. (**Not tested.**)
+   5. **Final step: change the Service to `ClusterIP`** when you are ready and nobody outside needs it: `sudo kubectl -n databases patch svc postgres -p '{"spec":{"type":"ClusterIP"}}'`. This removes the outside port completely, so it is the strongest fix, and also the one that breaks outside users. (If `loadBalancerSourceRanges` is set, remove it first or in the same patch: a ClusterIP Service does not accept it.) Rollback:
+      patch it back to `LoadBalancer`. Run the test of item 3 after it: every outside PC must fail. (**Not tested.**)
    Whatever you do: strong passwords, `scram-sha-256` only, TLS if you can, and never use the `postgres` admin login for an application.
 
 **2. Never reuse the dev secrets.** The dev passwords, the dev client secrets and the dev test-user passwords are placeholders for a PC. They must not appear in test or
@@ -1413,6 +1468,7 @@ Useful commands: `sudo kubectl -n configuration-test get events --sort-by=.lastT
 - Storage: the `Retain` patch of the PostgreSQL volume (3.4), a restore after the node's disk is lost, and the `sudo kubectl drain` workarounds on one node (section 15).
 - Sharing GHCR packages: setting them to public, linking them to a repository, and the private pull secret (option (a2)) were written from GitHub's documentation and not run.
 - Remote `kubectl` from a PC with a copy of `k3s.yaml` (section 0).
+- `loadBalancerSourceRanges` on the `postgres` Service and the outside test (section 16), graceful node shutdown settings (section 15), the Traefik pod-label hardening of the NetworkPolicy and the option E rule (section 13), and the Traefik body-limit Middleware (section 13).
 - Traefik with the service: the Ingress objects, TLS, and the long-lived change stream (SSE) through Traefik.
 - TLS secrets (options A and B), cert-manager (option C), plain HTTP (D), LoadBalancer Service (E). Whether browsers allow the admin UI sign-in over plain HTTP (expected not to).
 - A Keycloak with a private CA certificate. (The needed change in the pod is not in the manifests.)
@@ -1440,5 +1496,5 @@ These need a decision from you. None blocks reading this guide, but each blocks 
 2. **Certificate approach.** Choices: (A) a certificate from your internal CA; (B) a self-signed certificate; (C) cert-manager (check: `sudo kubectl get crd | grep cert-manager`). **I recommend (A) if the company has a CA, else (B) for the first test only**, and (C) later toward production. Needed for: step 9.1.
 3. **Namespace name.** I propose `configuration-test`, separate from `databases`. Choices: keep it (I recommend), or rename it (then change it in the overlay, in `UI_API_UPSTREAM`, and in every command). Needed for: section 5.
 4. **Make the PostgreSQL volume `Retain`?** Today the reclaim policy is `Delete`: deleting the claim deletes the data. Choices: (a) patch the PostgreSQL volume to `Retain` (step 3.4); (b) leave it and rely on off-node backups only. **I recommend (a), together with off-node backups.** It changes a shared resource, so it is your decision.
-5. **When to change the `postgres` Service to `ClusterIP`.** Today it listens on `172.18.158.21:5432` for the whole network. Choices: (a) now, after you check that nobody outside uses it; (b) first add a firewall rule, change to `ClusterIP` later; (c) leave it. **I recommend (b) now and (a) as soon as you know who uses it** (step 16, item 1). It affects the other users of that database server.
+5. **When to change the `postgres` Service to `ClusterIP`.** Today it listens on `172.18.158.21:5432` for the whole network. Choices: (a) change it to `ClusterIP` now, after you check that nobody outside uses it; (b) first limit the allowed addresses with `loadBalancerSourceRanges` (or a network firewall outside the node), change to `ClusterIP` later; (c) leave it. **I recommend (b): source ranges now, `ClusterIP` later** as soon as you know who uses it (step 16, item 1). It affects the other users of that database server.
 6. **Where do the off-node backups go?** Choices: another server by `scp`, a backup share, object storage. I recommend whatever your company already uses for backups; tell me which and I will write the exact command. Needed for: step 14.1.

@@ -1,4 +1,4 @@
-# Daily retention (deletes change sets older than 2 years). ASSUMPTION: entry point `--job retention` in the same
+# Daily retention (deletes change sets older than 2 years). Entry point `--job retention` in the same
 # image. Uses the least-privilege configuration_retention role. The job also holds a single-run lock (IJobLock),
 # so concurrencyPolicy Forbid is belt and braces.
 apiVersion: batch/v1

@@ -4,7 +4,7 @@ name: Release images
 # Starts when a tag like v1.2.3 is pushed. Settings (all optional, repository variables and secrets):
 #   IMAGE_REGISTRY            variable  registry host, default ghcr.io
 #   IMAGE_REGISTRY_USERNAME   variable  user for a registry other than GHCR (required there)
-#   IMAGE_REGISTRY_PASSWORD   secret    password or token for a registry other than GHCR (required there)
+#   IMAGE_REGISTRY_PASSWORD   secret    password or token for a registry other than GHCR (required there); store it as a secret of the ENVIRONMENT images
 #   ALLOW_FORK_RELEASE        variable  set to true to release from a real GitHub fork
 # For ghcr.io the built-in GITHUB_TOKEN is used. It is never sent to any other registry.
 # The jobs run in the environment "images" (set required reviewers and a tag rule there).
@@ -47,6 +47,22 @@ jobs:
       - run: dotnet restore
       - run: dotnet build --no-restore -c Release
       - run: dotnet test --no-build -c Release
+      # Admin UI checks, as in ci.yml (the browser suites are not run here).
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/admin-ui/.nvmrc
+          cache: npm
+          cache-dependency-path: web/admin-ui/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: web/admin-ui
+      - run: npm run lint
+        working-directory: web/admin-ui
+      - run: npm run typecheck
+        working-directory: web/admin-ui
+      - run: npm test
+        working-directory: web/admin-ui
+      - run: npm run build
+        working-directory: web/admin-ui
 
   push:
     needs: test

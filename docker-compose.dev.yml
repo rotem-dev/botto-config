@@ -28,8 +28,8 @@ services:
       timeout: 3s
       retries: 10
 
-  # One-shot migration job (owner role). ASSUMPTION: the API image supports `--job migrate`
-  # (advisory-locked MigrationRunner); confirm with the backend entry point.
+  # One-shot migration job (owner role). The API image supports `--job migrate`
+  # (advisory-locked MigrationRunner)
   migrate:
     build: .
     command: ["--job", "migrate"]
