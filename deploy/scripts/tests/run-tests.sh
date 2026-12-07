@@ -609,7 +609,7 @@ run_cs --yes overlay; EXTRA_ENV=(CS_UI_HOST=bad_host.example.org); run_cs --yes 
 check "invalid host name refused" test "$RC" -ne 0
 EXTRA_ENV=(CS_DB_NAME='x;drop'); run_cs --yes database
 check "invalid database name refused" test "$RC" -ne 0
-for kv in CS_POLL_INTERVAL=abc CS_POLL_INTERVAL=0 CS_POLL_INTERVAL=01 CS_ROLLOUT_TIMEOUT=0300 CS_MIGRATE_TIMEOUT=08 CS_MIGRATE_TIMEOUT='1;2' CS_ROLLOUT_TIMEOUT=x CS_INGRESS_NS=Bad_NS CS_PG_CONTAINER='a b'; do
+for kv in CS_POLL_INTERVAL=abc CS_POLL_INTERVAL=0 CS_POLL_INTERVAL=01 CS_ROLLOUT_TIMEOUT=0 CS_MIGRATE_TIMEOUT=0s CS_FORWARD_MAX=0 CS_FORWARD_MAX=x CS_ROLLOUT_TIMEOUT=0300 CS_MIGRATE_TIMEOUT=08 CS_MIGRATE_TIMEOUT='1;2' CS_ROLLOUT_TIMEOUT=x CS_INGRESS_NS=Bad_NS CS_PG_CONTAINER='a b'; do
   EXTRA_ENV=("$kv"); run_cs --yes namespace
   check "env-only value refused: ${kv%%=*}" test "$RC" -ne 0
 done
@@ -628,8 +628,14 @@ section "Review round 2: sudo and setsid, background jobs, test hooks, TLS names
 reset_cluster; set_state
 ( export PATH="$T/bin:$PATH" STUB_DIR; source "$HERE/../lib/common.sh"; KC=(sudo kubectl)
   start_bg "${KC[@]}" -n x port-forward deployment/a 1:2; sleep 1; stop_bg ) >/dev/null 2>&1
-check "start_bg: a sudo kubectl command does not go through setsid" bash -c "[[ ! -s '$STUB_DIR/log/setsid.log' ]] && grep -q 'sudo kubectl -n x port-forward' '$STUB_DIR/log/sudo.log'"
+check "start_bg: a sudo kubectl command does not go through setsid" bash -c "[[ ! -s '$STUB_DIR/log/setsid.log' ]] && grep -q 'sudo -n timeout --foreground 600 kubectl -n x port-forward' '$STUB_DIR/log/sudo.log'"
 check "stop_bg stopped the sudo port-forward" bash -c "n=0; while read -r p; do kill -0 \"\$p\" 2>/dev/null && n=\$((n+1)); done < '$STUB_DIR/log/pf.pids'; [[ \$n -eq 0 ]]"
+check "stop_bg left no stub sudo parent alive (the stub sudo does not exec, like a real sudo)" bash -c "test -s '$STUB_DIR/log/sudo.pids' && n=0; while read -r p; do kill -0 \"\$p\" 2>/dev/null && n=\$((n+1)); done < '$STUB_DIR/log/sudo.pids'; [[ \$n -eq 0 ]]"
+check "the sudo forward ran as its own process group through 'sudo -n timeout'" bash -c "grep -q 'sudo -n timeout --foreground 600 kubectl' '$STUB_DIR/log/sudo.log'"
+reset_cluster; set_state
+( export PATH="$T/bin:$PATH" STUB_DIR CS_FORWARD_MAX=77; source "$HERE/../lib/common.sh"; KC=("$T/bin/sudo" kubectl)
+  start_bg "${KC[@]}" -n x port-forward deployment/a 1:2; sleep 1; stop_bg ) >/dev/null 2>&1
+check "start_bg: a path such as /usr/bin/sudo counts as sudo (no setsid, CS_FORWARD_MAX used)" bash -c "[[ ! -s '$STUB_DIR/log/setsid.log' ]] && grep -q 'sudo -n timeout --foreground 77 kubectl -n x port-forward' '$STUB_DIR/log/sudo.log'"
 reset_cluster; set_state
 ( export PATH="$T/bin:$PATH" STUB_DIR; source "$HERE/../lib/common.sh"; KC=(kubectl)
   start_bg "${KC[@]}" -n x port-forward deployment/a 1:2; sleep 1; stop_bg ) >/dev/null 2>&1
@@ -638,7 +644,7 @@ check "stub sudo refuses to run under setsid (as real sudo loses its terminal)" 
 # verify through "sudo kubectl"
 BASE_STATE; INPUT=""; EXTRA_ENV=(KUBECTL="sudo kubectl" CS_VERIFY_TOKEN=n CS_VERIFY_PUBLIC=n)
 run_cs --yes verify
-check "verify with sudo kubectl passes and starts no setsid port-forward" bash -c "test $RC -eq 0 && grep -q 'sudo -n true' '$STUB_DIR/log/sudo.log' && grep -q 'port-forward' '$STUB_DIR/log/sudo.log' && ! grep -qs 'port-forward' '$STUB_DIR/log/setsid.log'"
+check "verify with sudo kubectl passes and starts no setsid port-forward" bash -c "test $RC -eq 0 && grep -q 'sudo -n kubectl version --client' '$STUB_DIR/log/sudo.log' && grep -q 'port-forward' '$STUB_DIR/log/sudo.log' && ! grep -qs 'port-forward' '$STUB_DIR/log/setsid.log'"
 BASE_STATE; EXTRA_ENV=(KUBECTL="sudo kubectl" STUB_SUDO_FAIL=1 CS_VERIFY_TOKEN=n CS_VERIFY_PUBLIC=n)
 run_cs --yes verify
 check "verify stops with 'sudo -v' advice when sudo needs a password" bash -c "test $RC -ne 0 && grep -q 'sudo -v' '$ERR' && ! grep -q 'port-forward' '$STUB_DIR/log/argv.log'"
@@ -689,7 +695,7 @@ scan_leaks "round 2 token tests"
 BASE_STATE; INPUT=""; MODE=c; EXTRA_ENV=(); run_cs --yes overlay; run_cs --yes expose
 check "mode c: expose prints the allocated node ports" bash -c "grep -q 'configuration-api-lb 31234' '$OUT' && grep -q 'configuration-admin-ui-lb 31567' '$OUT'"
 check "mode c: the advice names the node port range and the load balancer" bash -c "grep -q '30000-32767' '$OUT' && grep -q 'NodePort' '$OUT' && grep -q 'allocateLoadBalancerNodePorts: false' '$OUT' && grep -q 'Not tested' '$OUT'"
-check "mode c: allocateLoadBalancerNodePorts is not set in the overlay" bash -c "! grep -rq 'allocateLoadBalancerNodePorts: false' '$OVL' | true; ! grep -qE '^ *allocateLoadBalancerNodePorts' '$OVL/exposure-lb.yaml'"
+check "mode c: allocateLoadBalancerNodePorts is not set in the overlay" bash -c "! grep -rq 'allocateLoadBalancerNodePorts: false' '$OVL' && ! grep -qE '^ *allocateLoadBalancerNodePorts' '$OVL/exposure-lb.yaml'"
 MODE=$DEFMODE
 # -- M5: separate confirm words
 BASE_STATE; printf 'configuration_owner|t\nconfiguration_api|t\nconfiguration_retention|t\n' > "$STUB_DIR/state/roles"; echo configuration_owner > "$STUB_DIR/state/db_owner"
@@ -703,7 +709,7 @@ check "one word equal to the namespace and the database name covers neither (nam
 BASE_STATE; printf 'configuration_owner|t\nconfiguration_api|t\nconfiguration_retention|t\n' > "$STUB_DIR/state/roles"; echo configuration_owner > "$STUB_DIR/state/db_owner"
 EXTRA_ENV=(CS_DROP_DB=y STUB_FAIL_DROPROLE=1)
 run_cs --yes --confirm "$NS" --confirm drop-db:cfgtest --confirm drop-roles teardown
-check "a failed DROP ROLE says nothing was dropped (rolled back)" bash -c "test $RC -ne 0 && grep -q 'Nothing was dropped (the transaction was rolled back)' '$ERR'"
+check "a failed DROP ROLE says nothing was dropped (rolled back)" bash -c "test $RC -ne 0 && grep -q 'No role was dropped (the transaction was rolled back)' '$ERR'"
 EXTRA_ENV=()
 
 # ============================================================================================================

@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
 # Fake sudo for run-tests.sh. Records the call, then runs the command (found on PATH, so the fake kubectl).
-#   STUB_SUDO_FAIL=1   "sudo -n true" fails, as when a password is needed and the cached credentials are gone.
+#   STUB_SUDO_FAIL=1   "sudo -n ..." fails, as when a password is needed and the cached credentials are gone.
+# Like a real sudo it does NOT exec: it stays as the parent of the command, so a child process exists that a careless
+# stop would leave behind. It records its own pid in log/sudo.pids.
 # It also fails the way real sudo does when its terminal is gone: if the process was started through setsid (the setsid stub
 # sets STUB_VIA_SETSID=1), it prints "a terminal is required" and exits 1.
 S=${STUB_DIR:?STUB_DIR is not set}
 mkdir -p "$S/log"
 printf 'sudo %s\n' "$*" >> "$S/log/sudo.log"
+echo $$ >> "$S/log/sudo.pids"
 if [[ ${STUB_VIA_SETSID:-} == 1 ]]; then echo "sudo: a terminal is required to read the password" >&2; exit 1; fi
 if [[ ${STUB_SUDO_FAIL:-} == 1 && $1 == -n ]]; then exit 1; fi
 if [[ $1 == -n ]]; then shift; fi
-exec "$@"
+"$@" & child=$!
+trap 'kill -TERM "$child" 2>/dev/null' TERM
+while kill -0 "$child" 2>/dev/null; do wait "$child"; rc=$?; done
+exit ${rc:-0}

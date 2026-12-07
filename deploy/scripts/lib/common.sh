@@ -18,6 +18,7 @@ CONFIRMS=()         # --confirm NAME (repeatable): pre-typed confirmation for de
 KC=()               # the kubectl command as an array (for example: sudo kubectl)
 SECDIR=""           # private secret directory (created on first use)
 BG_PIDS=()          # background processes (port-forward) to stop on exit (a plain kubectl leads its own process group when setsid exists)
+BG_SUDO_PORTS=()      # local ports of forwards started through sudo (checked at the end of stop_bg)
 CLEAN_POD=""        # "namespace/name" of a short-lived pod that cleanup deletes if it is still there
 
 # The non-secret answers that may be saved to, and loaded from, the answers file. Environment variables win.
@@ -75,12 +76,15 @@ password_file_ok() {
 # kubectl arguments or as names. Refuses anything else, before use.
 validate_env() {
   local v
-  for v in CS_POLL_INTERVAL CS_MIGRATE_TIMEOUT CS_ROLLOUT_TIMEOUT; do
+  for v in CS_POLL_INTERVAL CS_MIGRATE_TIMEOUT CS_ROLLOUT_TIMEOUT CS_FORWARD_MAX; do
     [[ -z ${!v-} ]] && continue
     if [[ $v != CS_POLL_INTERVAL ]]; then printf -v "$v" '%s' "${!v%s}"; fi    # "300s" is accepted
     valid_uint "${!v}" || die "$v must be a whole number of seconds (digits only, no leading zero). Got something else."
   done
   if [[ -n ${CS_POLL_INTERVAL-} ]] && (( CS_POLL_INTERVAL < 1 )); then die "CS_POLL_INTERVAL must be 1 or more."; fi
+  for v in CS_MIGRATE_TIMEOUT CS_ROLLOUT_TIMEOUT CS_FORWARD_MAX; do
+    if [[ -n ${!v-} ]] && (( ${!v} < 1 )); then die "$v must be 1 or more (0 would mean wait forever)."; fi
+  done
   for v in CS_INGRESS_NS CS_PG_CONTAINER; do
     [[ -z ${!v-} ]] && continue
     valid_dns1123 "${!v}" || die "$v is not a valid Kubernetes name."
@@ -169,11 +173,17 @@ init_secdir() {
   chmod 700 "$SECDIR"
 }
 
-# stop_bg: stop the background processes (port-forwards). TERM first (sudo passes it on to kubectl), then KILL.
-# Only a pid that is still a running job of THIS shell is signalled (a finished job's pid may be reused by another
-# process). A process that leads its own group (plain kubectl under setsid) is stopped with its whole group.
+# is_sudo_word WORD: true for "sudo" or a path such as /usr/bin/sudo (the file name is sudo).
+is_sudo_word() { [[ ${1##*/} == sudo && -n ${1-} ]]; }
+
+# stop_bg: stop the background processes (port-forwards).
+# A plain job is sent TERM (to its whole process group), then KILL after 2 seconds.
+# A sudo job (see start_bg) leads its own process group; the whole group gets TERM (some sudo versions ignore a TERM that
+# comes from their parent's group, so signalling sudo alone is not enough), then KILL after 2 seconds. As a last check, if a
+# forward port still accepts connections, a warning names the command that finds and stops the leftover forward.
+# Only a pid that is still a running job of THIS shell is signalled (a finished job's pid may be reused by another process).
 stop_bg() {
-  local p i alive running=" "
+  local p i alive running=" " port left=""
   for p in $(jobs -pr 2>/dev/null); do running+="$p "; done
   for p in "${BG_PIDS[@]+"${BG_PIDS[@]}"}"; do
     [[ $running == *" $p "* ]] || continue
@@ -182,22 +192,45 @@ stop_bg() {
   for p in "${BG_PIDS[@]+"${BG_PIDS[@]}"}"; do
     [[ $running == *" $p "* ]] || continue
     alive=1
-    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    for i in $(seq 1 20); do
       kill -0 "$p" 2>/dev/null || { alive=0; break; }
       sleep 0.1
     done
     if (( alive )); then kill -KILL -- "-$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null || true; fi
     wait "$p" 2>/dev/null || true
   done
-  BG_PIDS=()
+  if (( ${#BG_SUDO_PORTS[@]} )); then
+    sleep 0.3
+    for port in "${BG_SUDO_PORTS[@]}"; do
+      if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then left+=" $port"; fi
+    done
+    if [[ -n $left ]]; then
+      warn "A port-forward that runs through sudo may still be running (port(s):$left still accept connections). It stops by itself after CS_FORWARD_MAX seconds when 'timeout' exists. To stop it now, run: sudo pkill -f 'kubectl.*port-forward.*<port>' (use the port number from above; check first with: pgrep -af port-forward)."
+    fi
+  fi
+  BG_PIDS=(); BG_SUDO_PORTS=()
 }
 
 # start_bg COMMAND...: run a command in the background, quiet. "exec" makes the pid the pid of the command itself (not of a
-# subshell). With setsid (own process group) so that stop_bg reaches every process in it, EXCEPT when the command starts with
-# sudo: setsid would drop the controlling terminal, and sudo's credential cache is tied to that terminal ("a terminal is
-# required"). Then sudo itself is the job, and it passes TERM on to kubectl.
+# subshell). With setsid (own process group) so that stop_bg reaches every process in it.
+# A command that starts with sudo (the word, or a path whose file name is sudo) is different: setsid would drop the
+# controlling terminal, and sudo's credential cache is tied to that terminal ("a terminal is required"). So it stays in this
+# session, but in its own process group: "set -m" around the start (job control makes the job a group leader), so stop_bg can
+# signal the whole group. It runs as "sudo -n" (never asks for a password; stdin is /dev/null) and, when the command exists,
+# through "timeout CS_FORWARD_MAX" (default 600 seconds), so a forward that was left behind ends by itself.
 start_bg() {
-  if [[ $1 != sudo ]] && command -v setsid >/dev/null 2>&1; then
+  if is_sudo_word "$1"; then
+    local sudo=$1 max=${CS_FORWARD_MAX:-600} last=${!#}
+    shift
+    local cmd=("$@")
+    # --foreground keeps timeout in the same process group as sudo (so a group signal reaches it); used only when supported.
+    if [[ ${1-} != -* ]] && timeout --foreground 1 true >/dev/null 2>&1; then cmd=(timeout --foreground "$max" "$@")
+    elif [[ ${1-} != -* ]] && command -v timeout >/dev/null 2>&1; then cmd=(timeout "$max" "$@"); fi
+    set -m
+    ( exec "$sudo" -n "${cmd[@]}" </dev/null >/dev/null 2>&1 ) &
+    set +m
+    [[ $last =~ ^([0-9]+):[0-9]+$ ]] && BG_SUDO_PORTS+=("${BASH_REMATCH[1]}")
+  elif command -v setsid >/dev/null 2>&1; then
     ( exec setsid "$@" >/dev/null 2>&1 ) &
   else
     ( exec "$@" >/dev/null 2>&1 ) &
@@ -206,10 +239,11 @@ start_bg() {
 }
 
 # need_sudo_ready: when kubectl runs through sudo, a background port-forward cannot ask for a password. Stop with a clear
-# message unless sudo works without one now.
+# message unless sudo works without one now. The probe is "sudo -n kubectl version --client", so a sudo rule that allows only
+# kubectl passes too.
 need_sudo_ready() {
-  [[ ${KC[0]-} == sudo ]] || return 0
-  sudo -n true >/dev/null 2>&1 || die "sudo needs a password, and a background port-forward cannot ask for it. Run 'sudo -v' in this terminal first, then run this step again."
+  is_sudo_word "${KC[0]-}" || return 0
+  "${KC[0]}" -n "${KC[@]:1}" version --client >/dev/null 2>&1 || die "sudo needs a password, and a background port-forward cannot ask for it. Run 'sudo -v' in this terminal first, then run this step again."
 }
 
 cleanup() {

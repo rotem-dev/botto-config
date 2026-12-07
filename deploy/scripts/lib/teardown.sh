@@ -78,7 +78,7 @@ cmd_teardown() {
       local sql="BEGIN;"$'\n'
       for r in "${DB_ROLES[@]}"; do sql+="DROP ROLE IF EXISTS \"$r\";"$'\n'; done
       sql+="COMMIT;"$'\n'
-      pg_apply_sql postgres "$sql" || die "The roles were not dropped. Nothing was dropped (the transaction was rolled back)."
+      pg_apply_sql postgres "$sql" || die "No role was dropped (the transaction was rolled back)."
     else
       say "The roles were kept."
     fi

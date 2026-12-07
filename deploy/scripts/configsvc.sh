@@ -58,7 +58,7 @@ Options (before or after the subcommand):
   -n, --namespace NAME   namespace (default: ask; the answers file is deploy/scripts/.answers.<namespace>.env)
   --answers FILE    use this answers file
   --kubectl "CMD"   the kubectl command, for example "sudo kubectl" (or set KUBECTL)
-  --confirm WORD    pre-typed confirmation (repeat): a namespace or database name, reset, drop-foreign-db, drop-roles
+  --confirm WORD    pre-typed confirmation (repeat): the namespace name, reset, drop-db:<name>, drop-foreign-db, drop-roles
   -h, --help        help (also: <subcommand> --help)
 EOT
 }

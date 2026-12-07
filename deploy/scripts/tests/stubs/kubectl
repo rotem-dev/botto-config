@@ -22,6 +22,7 @@ sdir() { printf '%s/secret.%s.%s' "$st" "$ns" "$1"; }
 
 case $1 in
   config) echo test-context ;;
+  version) echo "Client Version: v1.31.4" ;;
   get)
     case "$*" in
       *"--raw /version"*) echo '{}' ;;
