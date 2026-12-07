@@ -1,0 +1,278 @@
+# shellcheck shell=bash
+# deploy, expose, verify. Sourced by configsvc.sh.
+
+# ---- helpers ----------------------------------------------------------------------------------------------
+# wait_job NAME TIMEOUT_SECONDS: 0 = succeeded, 1 = timeout, 2 = failed.
+wait_job() {
+  local name=$1 timeout=$2 poll=${CS_POLL_INTERVAL:-5} tries=0 max ok failed
+  (( poll >= 1 )) && max=$(( timeout / poll + 1 )) || max=$(( timeout + 1 ))
+  while (( tries < max )); do
+    ok=$(kc -n "$CS_NAMESPACE" get job "$name" -o jsonpath='{.status.succeeded}' 2>/dev/null || true)
+    failed=$(kc -n "$CS_NAMESPACE" get job "$name" -o jsonpath='{.status.conditions[?(@.type=="Failed")].status}' 2>/dev/null || true)
+    if [[ ${ok:-0} =~ ^[0-9]+$ ]] && (( ${ok:-0} >= 1 )); then return 0; fi
+    [[ $failed != True ]] || return 2
+    sleep "$poll"
+    tries=$(( tries + 1 ))
+  done
+  return 1
+}
+
+show_job_logs() { kc -n "$CS_NAMESPACE" logs "job/$1" --tail=40 2>&1 | sed 's/^/    | /' || true; }
+
+require_secrets() {
+  local s
+  for s in configuration-db configuration-keycloak-sync; do
+    if ! kc -n "$CS_NAMESPACE" get secret "$s" >/dev/null 2>&1; then
+      if (( DRYRUN )); then warn "Secret $s is missing (a real run would stop here). Run: configsvc.sh secrets"
+      else die "Secret $s is missing in namespace $CS_NAMESPACE. Run: configsvc.sh secrets"; fi
+    fi
+  done
+}
+
+# ---- deploy -----------------------------------------------------------------------------------------------
+help_deploy() { cat <<'EOT'
+configsvc.sh deploy
+
+  Renders the private overlay, shows a summary and asks before applying. Then:
+    1. deletes the old migrate Job (Jobs are immutable), applies part 1 (everything except the api, ui and cron
+       workloads: config, services, policy, the migrate Job);
+    2. waits for the migrate Job (CS_MIGRATE_TIMEOUT seconds, default 300) and shows its logs;
+    3. applies the rest, waits for the API and UI rollouts (CS_ROLLOUT_TIMEOUT, default 300s);
+    4. starts the first registry sync from the CronJob and shows its logs.
+  Needs: the overlay (configsvc.sh overlay) and both Secrets (configsvc.sh secrets).
+EOT
+}
+
+cmd_deploy() {
+  step "Deploy"
+  need_kubectl_cluster
+  show_target
+  local d job
+  d=$(overlay_dir)
+  [[ -f $d/kustomization.yaml ]] || die "No overlay for namespace $CS_NAMESPACE. Run: configsvc.sh overlay"
+  if ! ns_exists; then
+    if (( DRYRUN )); then warn "Namespace $CS_NAMESPACE is missing (a real run would stop here)."; else die "Namespace $CS_NAMESPACE does not exist. Run: configsvc.sh namespace"; fi
+  fi
+  require_secrets
+  init_secdir
+  render_overlay
+  confirm "Apply this overlay to the cluster now?" y || die "Cancelled. Nothing was applied."
+
+  kmut -n "$CS_NAMESPACE" delete job configuration-migrate --ignore-not-found
+  step "Part 1: namespace objects and the migrate Job"
+  kmut apply -k "$d" -l 'app.kubernetes.io/component notin (api,ui,cron)'
+  if (( ! DRYRUN )); then
+    say "Waiting for the migrate Job (up to ${CS_MIGRATE_TIMEOUT:-300} seconds)..."
+    local rc=0
+    wait_job configuration-migrate "${CS_MIGRATE_TIMEOUT:-300}" || rc=$?
+    say "Migrate Job logs:"
+    show_job_logs configuration-migrate
+    case $rc in
+      0) say "Migration finished." ;;
+      2) die "The migrate Job failed. Read the logs above. Common causes: wrong owner password (rerun 'database'), citext missing, a role missing." ;;
+      *) die "The migrate Job did not finish in time. Check: $KUBECTL -n $CS_NAMESPACE describe job configuration-migrate" ;;
+    esac
+  else
+    say "[dry-run] would wait for the migrate Job and show its logs."
+  fi
+
+  step "Part 2: the rest"
+  kmut apply -k "$d"
+  kmut -n "$CS_NAMESPACE" rollout status deployment/configuration-api --timeout="${CS_ROLLOUT_TIMEOUT:-300s}"
+  kmut -n "$CS_NAMESPACE" rollout status deployment/configuration-admin-ui --timeout="${CS_ROLLOUT_TIMEOUT:-300s}"
+
+  step "First registry sync"
+  job="configuration-registry-sync-manual-$(date +%s)"
+  kmut -n "$CS_NAMESPACE" create job "$job" --from=cronjob/configuration-registry-sync
+  if (( ! DRYRUN )); then
+    local rc2=0
+    wait_job "$job" 180 || rc2=$?
+    say "Registry sync logs:"
+    show_job_logs "$job"
+    (( rc2 == 0 )) || warn "The first sync did not succeed (code $rc2). Check the Keycloak client id, its secret and the realm. The CronJob retries every 5 minutes."
+  fi
+  save_answers
+  say "Deploy step finished. Next: configsvc.sh expose, then configsvc.sh verify."
+}
+
+# ---- expose -----------------------------------------------------------------------------------------------
+print_nginx_hint() {
+  cat <<EOT
+
+Hint for the external nginx (it ends TLS and forwards plain http to this node):
+  upstream configuration_ui  { server $CS_NODE_IP:$CS_UI_PORT; }
+  upstream configuration_api { server $CS_NODE_IP:$CS_API_PORT; }
+  # server_name $CS_UI_HOST  -> proxy_pass http://configuration_ui;
+  # server_name $CS_API_HOST -> proxy_pass http://configuration_api;
+  # In both: proxy_set_header Host \$host;  proxy_set_header X-Forwarded-Proto https;  proxy_http_version 1.1;
+  # API (long-lived stream /v1/runtime/changes): proxy_buffering off;  proxy_read_timeout 3600s;
+  # If nginx logs "Connection refused" or clients get 502, check the NetworkPolicy rule for $CS_LB_IP and $CS_NODE_IP.
+EOT
+}
+
+help_expose() { cat <<'EOT'
+configsvc.sh expose
+
+  Makes the service reachable. It asks the host names and the mode again (saved answers are the defaults), rewrites
+  the private overlay and applies it.
+    a) Traefik Ingress with a TLS secret: asks for the certificate and key FILE paths and creates a
+       kubernetes.io/tls Secret from them (the key is never printed).
+    b) Traefik Ingress, plain http (entrypoint web, no tls block) behind a load balancer that ends TLS.
+    c) Two Services of type LoadBalancer (k3s ServiceLB opens your two ports on the node) and one extra
+       NetworkPolicy rule on 8080 for the load balancer IP/32 and the node IP/32; prints an nginx upstream hint.
+  The ingress class is asked too (default traefik).
+EOT
+}
+
+cmd_expose() {
+  step "Expose"
+  need_kubectl_cluster
+  show_target
+  ask_exposure
+  init_secdir
+  # The overlay answers (Keycloak, images) normally come from the answers file. If one is missing, ask for them.
+  local k miss=0
+  for k in CS_KC_URL CS_KC_REALM CS_UI_CLIENT_ID CS_API_AUDIENCE CS_SYNC_CLIENT_ID CS_IMAGE_OWNER CS_IMAGE_VERSION CS_ENV_NAME CS_ENV_KIND CS_API_REPLICAS; do
+    [[ -n ${!k-} ]] || miss=1
+  done
+  if (( miss )); then ask_overlay_basics; fi
+  write_overlay
+  case $CS_EXPOSE_MODE in
+    a)
+      ask CS_TLS_CERT "Path of the certificate file (full chain, PEM)" "" valid_path
+      ask CS_TLS_KEY "Path of the private key file (PEM; its contents are never printed)" "" valid_path
+      ensure_namespace
+      apply_secret tls "$CS_TLS_SECRET" "--cert=$CS_TLS_CERT" "--key=$CS_TLS_KEY" ;;
+    b) say "Mode b: plain http through Traefik (entrypoint web). The load balancer in front must end TLS and forward to this node." ;;
+    c) print_nginx_hint ;;
+  esac
+  if (( ! DRYRUN )); then render_overlay; fi
+  confirm "Apply the overlay with this exposure now?" y || die "Cancelled. The overlay file was rewritten, but nothing was applied."
+  kmut apply -k "$(overlay_dir)"
+  if (( ! DRYRUN )); then
+    say "Ingresses:"; kc -n "$CS_NAMESPACE" get ingress 2>&1 | sed 's/^/  /' || true
+    say "Services:";  kc -n "$CS_NAMESPACE" get svc 2>&1 | sed 's/^/  /' || true
+  fi
+  keycloak_reminder
+  save_answers
+}
+
+# ---- verify -----------------------------------------------------------------------------------------------
+# curl_code URL [extra curl args]: prints the HTTP status only.
+curl_code() {
+  local url=$1; shift
+  curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "$@" "$url" 2>/dev/null || printf '000'
+}
+
+# start_forward TARGET LOCALPORT:REMOTEPORT: background port-forward (goes through the kubelet, so a NetworkPolicy does not block it).
+start_forward() {
+  kc -n "$CS_NAMESPACE" port-forward "$1" "$2" >/dev/null 2>&1 &
+  BG_PIDS+=("$!")
+}
+
+wait_port_code() { # wait_port_code URL: waits until the forward answers (any code but 000)
+  local i c
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    c=$(curl_code "$1")
+    [[ $c != 000 ]] && return 0
+    sleep "${CS_POLL_INTERVAL:-1}"
+  done
+  return 1
+}
+
+report_check() { # report_check "label" expected got
+  if [[ $2 == "$3" ]]; then say "  PASS  $1 (HTTP $3)"; else say "  FAIL  $1 (expected $2, got $3)"; VERIFY_FAILS=$((VERIFY_FAILS + 1)); fi
+}
+
+help_verify() { cat <<'EOT'
+configsvc.sh verify
+
+  Checks, through short-lived port-forwards: the pods, /health/live and /health/ready (port 9090), the UI
+  health page, and that the API answers 401 without a token. Prints only HTTP status codes.
+  Optional: the same 401 and UI check on the public address; Keycloak reachability from the cluster;
+  and a token test: asks for a client id and its secret (hidden), gets a token with client_credentials
+  (the secret goes to curl from a file, never on the command line), calls the API, prints only the status
+  codes (never the token). 200 or 403 means the API accepted the token; 401 means issuer or audience is wrong.
+  Answers: CS_PF_API (default 18080), CS_PF_OPS (19090), CS_PF_UI (18081): local ports for the port-forwards.
+EOT
+}
+
+cmd_verify() {
+  step "Verify"
+  need_kubectl_cluster
+  show_target
+  init_secdir
+  VERIFY_FAILS=0
+  local api_port=${CS_PF_API:-18080} ops_port=${CS_PF_OPS:-19090} ui_port=${CS_PF_UI:-18081} c
+  valid_port "$api_port" && valid_port "$ops_port" && valid_port "$ui_port" || die "CS_PF_API, CS_PF_OPS and CS_PF_UI must be ports."
+
+  say "Pods:"; kc -n "$CS_NAMESPACE" get pods 2>&1 | sed 's/^/  /' || true
+  if (( DRYRUN )); then
+    say "[dry-run] would port-forward deployment/configuration-api $ops_port:9090, service/configuration-api $api_port:80 and service/configuration-admin-ui $ui_port:80, and check the status codes."
+  else
+    start_forward deployment/configuration-api "$ops_port:9090"
+    start_forward service/configuration-api "$api_port:80"
+    start_forward service/configuration-admin-ui "$ui_port:80"
+    wait_port_code "http://127.0.0.1:$ops_port/health/live" || warn "The port-forward to the API operations port did not come up."
+    wait_port_code "http://127.0.0.1:$api_port/v1/admin/me" || warn "The port-forward to the API did not come up."
+    wait_port_code "http://127.0.0.1:$ui_port/ui-health" || warn "The port-forward to the UI did not come up."
+    say "Checks:"
+    report_check "API /health/live" 200 "$(curl_code "http://127.0.0.1:$ops_port/health/live")"
+    report_check "API /health/ready" 200 "$(curl_code "http://127.0.0.1:$ops_port/health/ready")"
+    report_check "API without a token is refused" 401 "$(curl_code "http://127.0.0.1:$api_port/v1/admin/me")"
+    report_check "UI /ui-health" 200 "$(curl_code "http://127.0.0.1:$ui_port/ui-health")"
+  fi
+
+  if confirm "Also check the public address?" n CS_VERIFY_PUBLIC; then
+    local api_url ui_url
+    ask CS_API_HOST "Public host name of the API" "" valid_hostname
+    ask CS_UI_HOST "Public host name of the UI" "" valid_hostname
+    api_url="https://$CS_API_HOST"; ui_url="https://$CS_UI_HOST"
+    if (( DRYRUN )); then say "[dry-run] would call $api_url/v1/admin/me and $ui_url/ui-health"
+    else
+      report_check "Public API without a token is refused" 401 "$(curl_code "$api_url/v1/admin/me")"
+      report_check "Public UI /ui-health" 200 "$(curl_code "$ui_url/ui-health")"
+    fi
+  fi
+
+  if [[ -n ${CS_KC_URL:-} && -n ${CS_KC_REALM:-} ]] && confirm "Check that the cluster can reach Keycloak?" y; then keycloak_check; fi
+  if confirm "Run a token test (asks for a client id and its secret, hidden)?" n CS_VERIFY_TOKEN; then token_test "$api_port"; fi
+
+  if (( VERIFY_FAILS > 0 )); then die "$VERIFY_FAILS check(s) failed. See the lines marked FAIL."; fi
+  say "Verify finished."
+}
+
+token_test() {
+  local api_port=$1 cid code tok
+  [[ -n ${CS_KC_URL:-} && -n ${CS_KC_REALM:-} ]] || die "The Keycloak address is not known. Run: configsvc.sh overlay"
+  if [[ -n ${CS_TOKEN_CLIENT_ID:-} ]]; then cid=$CS_TOKEN_CLIENT_ID
+  else
+    printf 'Client id for the token test: ' >&2
+    IFS= read -r cid || die "No more input."
+    cid=${cid%$'\r'}
+  fi
+  valid_word "$cid" || die "That client id is not valid."
+  read_secret_file "$SECDIR/tok.secret" "Client secret of $cid"
+  if (( DRYRUN )); then
+    say "[dry-run] would request a token (client_credentials) from $CS_KC_URL/realms/$CS_KC_REALM/protocol/openid-connect/token and call the API."
+    return 0
+  fi
+  code=$(curl -sS -o "$SECDIR/tok.json" -w '%{http_code}' --max-time 20 \
+           --data-urlencode "grant_type=client_credentials" \
+           --data-urlencode "client_id=$cid" \
+           --data-urlencode "client_secret@$SECDIR/tok.secret" \
+           "$CS_KC_URL/realms/$CS_KC_REALM/protocol/openid-connect/token" 2>/dev/null) || code=000
+  say "  Token request: HTTP $code"
+  if [[ $code != 200 ]]; then warn "No token. Check the client id, the secret and that the client has service accounts enabled."; return 0; fi
+  tok=$(sed -n 's/.*"access_token" *: *"\([^"]*\)".*/\1/p' "$SECDIR/tok.json")
+  [[ -n $tok ]] || { warn "The answer held no access_token."; return 0; }
+  ( umask 077; printf 'Authorization: Bearer %s\n' "$tok" > "$SECDIR/tok.hdr" )
+  tok=""
+  code=$(curl_code "http://127.0.0.1:$api_port/v1/admin/me" -H "@$SECDIR/tok.hdr")
+  say "  API call with the token (GET /v1/admin/me): HTTP $code"
+  case $code in
+    200|403) say "  The API accepted the token (403 only means this client has no admin rights)." ;;
+    401) warn "The API refused the token: the issuer or the audience (Authentication__Audience) does not match." ;;
+    *) warn "Unexpected status." ;;
+  esac
+}

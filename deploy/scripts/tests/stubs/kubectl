@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Fake kubectl for run-tests.sh. Keeps a small fake cluster in $STUB_DIR/state, records every call in $STUB_DIR/log:
+#   argv.log        every command line (argv). The tests assert that no secret is ever in here.
+#   stdin.N         what was sent on stdin (SQL, the password line of a login test, the YAML of "replace"). Secrets are EXPECTED here.
+#   files.N         contents of files that "create secret --from-file" reads. Secrets are EXPECTED here.
+#   mutations.log   state-changing calls (the dry-run test asserts this stays empty).
+S=${STUB_DIR:?STUB_DIR is not set}
+mkdir -p "$S/state" "$S/log"
+n=$(( $(cat "$S/log/seq" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$S/log/seq"
+{ printf 'kubectl'; for a in "$@"; do printf ' %q' "$a"; done; printf '\n'; } >> "$S/log/argv.log"
+mutlog() { printf '%s\n' "$*" >> "$S/log/mutations.log"; }
+
+rest=(); ns=""
+while (( $# )); do
+  if [[ $1 == -n ]]; then ns=$2; shift 2; else rest+=("$1"); shift; fi
+done
+set -- "${rest[@]}"
+st=$S/state
+sdir() { printf '%s/secret.%s.%s' "$st" "$ns" "$1"; }
+
+case $1 in
+  config) echo test-context ;;
+  get)
+    case "$*" in
+      *"--raw /version"*) echo '{}' ;;
+      "get nodes -o wide") printf 'NAME   STATUS  ROLES  AGE  VERSION\nnode1  Ready   control-plane  1d  v1.31.4+k3s1\n' ;;
+      *nodeInfo*) echo 'v1.31.4+k3s1' ;;
+      "get ingressclass") printf 'NAME  CONTROLLER\ntraefik  traefik.io/ingress-controller\n' ;;
+      "get deployment traefik") [[ -z ${STUB_NO_TRAEFIK:-} ]] || exit 1; echo 'traefik 1/1' ;;
+      "get storageclass") printf 'NAME  PROVISIONER\nlocal-path (default)  rancher.io/local-path\n' ;;
+      *"statefulset -A"*) printf 'infra  postgres\ndefault  redis\n' ;;
+      *"get svc --no-headers"*) printf 'postgres 10.43.0.5 5432\npostgres-headless None 5432\n' ;;
+      "get svc") printf 'NAME  TYPE\nconfiguration-api  ClusterIP\n' ;;
+      "get pods") printf 'NAME  READY\nconfiguration-api-0  1/1\n' ;;
+      "get ingress") printf 'NAME  CLASS\nconfiguration-api  traefik\n' ;;
+      "get namespace "*) [[ -e $st/ns.$3 ]] || { echo "Error from server (NotFound)" >&2; exit 1; } ;;
+      "get secret "*)
+        [[ -d $(sdir "$3") ]] || { echo "Error from server (NotFound)" >&2; exit 1; }
+        case "$*" in
+          *go-template*) ls "$(sdir "$3")" | tr '\n' ' ' ;;
+          *jsonpath*) all="$*"; key=${all##*.data.}; key=${key%\}*}; [[ -f $(sdir "$3")/$key ]] && base64 < "$(sdir "$3")/$key" | tr -d '\n' ;;
+        esac ;;
+      "get job "*)
+        case "$*" in *succeeded*) echo 1 ;; *Failed*) [[ -z ${STUB_JOB_FAILED:-} ]] || echo True ;; esac ;;
+      *) echo "stub kubectl: unhandled: $*" >&2; exit 1 ;;
+    esac ;;
+  kustomize)
+    if [[ -n ${STUB_REAL_KUBECTL:-} ]]; then exec "$STUB_REAL_KUBECTL" kustomize "$2"; fi
+    printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: configuration-api\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: configuration-api\nspec:\n  template:\n    spec:\n      containers:\n        - image: ghcr.io/x/botto-config-api:0.0.0\n' ;;
+  create)
+    case $2 in
+      namespace) mutlog "create namespace $3"; touch "$st/ns.$3" ;;
+      job) mutlog "create job $3" ;;
+      secret)
+        kind=$3 name=$4; shift 4
+        dry=0; keys=()
+        for a in "$@"; do
+          case $a in
+            --dry-run=client) dry=1 ;;
+            --from-file=*) keys+=("${a#--from-file=}") ;;
+            --cert=*) keys+=("tls.crt=${a#--cert=}") ;;
+            --key=*) keys+=("tls.key=${a#--key=}") ;;
+          esac
+        done
+        if (( dry )); then
+          printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\ndata:\n' "$name"
+          for kv in "${keys[@]}"; do printf '  %s: %s\n' "${kv%%=*}" "$(cat "${kv#*=}")"; done
+        else
+          mutlog "create secret $kind $name"
+          mkdir -p "$(sdir "$name")"
+          for kv in "${keys[@]}"; do cat "${kv#*=}" | tee -a "$S/log/files.$n" > "$(sdir "$name")/${kv%%=*}"; done
+        fi ;;
+    esac ;;
+  replace)
+    cat > "$S/log/stdin.$n"
+    name=$(sed -n 's/^  name: //p' "$S/log/stdin.$n" | head -1)
+    mutlog "replace secret $name"
+    rm -rf "$(sdir "$name")"; mkdir -p "$(sdir "$name")"
+    sed -n 's/^  \([A-Za-z0-9_.]*\): \(.*\)$/\1\t\2/p' "$S/log/stdin.$n" | while IFS=$'\t' read -r k v; do
+      [[ $k == name ]] || printf '%s' "$v" > "$(sdir "$name")/$k"
+    done ;;
+  apply) mutlog "apply $*" ;;
+  delete)
+    mutlog "delete $*"
+    [[ $2 != namespace ]] || rm -f "$st/ns.$3" ;;
+  logs) echo 'migration finished' ;;
+  rollout) mutlog "rollout $*"; echo 'successfully rolled out' ;;
+  port-forward) exec sleep 60 ;;
+  run) mutlog "run pod"; printf '200' ;;
+  exec)
+    shift
+    # find "--" and the command after it
+    cmd=(); seen=0
+    for a in "$@"; do if (( seen )); then cmd+=("$a"); elif [[ $a == -- ]]; then seen=1; fi; done
+    if [[ ${cmd[0]} == printenv ]]; then echo "${STUB_PG_ADMIN:-app}"; exit 0; fi
+    script=${cmd[2]}
+    args=("${cmd[@]:4}")
+    if [[ $script == *"read -r PGPASSWORD"* ]]; then
+      cat > "$S/log/stdin.$n"
+      role=${args[2]}
+      if grep -q "^$role|t$" "$st/roles" 2>/dev/null && [[ " ${STUB_FAIL_LOGIN:-} " != *" $role "* ]]; then echo "$role"; exit 0; fi
+      echo "psql: FATAL: password authentication failed" >&2; exit 2
+    fi
+    # admin psql: args = user -d db [-tA -c SQL | -q]
+    query=""; for ((i=0; i<${#args[@]}; i++)); do [[ ${args[i]} == -c ]] && query=${args[i+1]}; done
+    touch "$st/roles"
+    if [[ -n $query ]]; then
+      case $query in
+        "SHOW server_version_num") echo "${STUB_PG_VERSION:-160002}" ;;
+        *pg_get_userbyid*) if [[ -f $st/db_owner ]]; then cat "$st/db_owner"; fi ;;
+        *pg_shdepend*) if [[ -f $st/other_users ]]; then cat "$st/other_users"; fi ;;
+        *pg_authid*) sort "$st/roles" ;;
+        *) echo "stub psql: unhandled query" >&2; exit 1 ;;
+      esac
+    else
+      cat > "$S/log/stdin.$n"
+      while IFS= read -r line; do
+        case $line in
+          "CREATE ROLE "*) r=${line#CREATE ROLE \"}; r=${r%%\"*}; grep -q "^$r|" "$st/roles" || echo "$r|f" >> "$st/roles"; mutlog "sql CREATE ROLE $r" ;;
+          "ALTER ROLE "*PASSWORD*) r=${line#ALTER ROLE \"}; r=${r%%\"*}; sed -i "s/^$r|.*/$r|t/" "$st/roles"; mutlog "sql ALTER ROLE $r PASSWORD" ;;
+          "CREATE DATABASE "*) echo configuration_owner > "$st/db_owner"; mutlog "sql CREATE DATABASE" ;;
+          "ALTER DATABASE "*) echo configuration_owner > "$st/db_owner"; mutlog "sql ALTER DATABASE" ;;
+          "DROP DATABASE "*) rm -f "$st/db_owner"; mutlog "sql DROP DATABASE" ;;
+          "DROP ROLE "*) r=${line#DROP ROLE IF EXISTS \"}; r=${r%%\"*}; sed -i "/^$r|/d" "$st/roles"; mutlog "sql DROP ROLE $r" ;;
+          "CREATE EXTENSION"*) mutlog "sql CREATE EXTENSION" ;;
+        esac
+      done < "$S/log/stdin.$n"
+    fi ;;
+  *) echo "stub kubectl: unhandled: $*" >&2; exit 1 ;;
+esac

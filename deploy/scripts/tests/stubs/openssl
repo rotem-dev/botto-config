@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Fake openssl: only "rand" is used by the scripts. Returns a recognisable generated password.
+if [[ ${1:-} == rand ]]; then echo 'SENTINELGENERATEDPW0123456789abcdefghijklmnopqrstuvwxyz/+=='; fi
+exit 0

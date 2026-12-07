@@ -35,3 +35,8 @@ node_modules/
 # Evidence files written by docs/keycloak/verify-tokens.ps1 (claim shapes of real tokens)
 ac6-evidence.json
 *-evidence.json
+
+# Private deployment files made by deploy/scripts/configsvc.sh (answers hold no secrets, but are local)
+deploy/k8s/overlays/local-*/
+deploy/scripts/.answers.*.env
+deploy/scripts/.answers.*.env.tmp.*

@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Fake curl for run-tests.sh. Records argv; secrets read from a file (-H @file, --data-urlencode name@file) go to files.N.
+S=${STUB_DIR:?STUB_DIR is not set}
+mkdir -p "$S/log"
+n=$(( $(cat "$S/log/seq" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$S/log/seq"
+{ printf 'curl'; for a in "$@"; do printf ' %q' "$a"; done; printf '\n'; } >> "$S/log/argv.log"
+out=""; hdr=0; url=""; prev=""
+for a in "$@"; do
+  case $prev in
+    -o) out=$a ;;
+    -H) if [[ $a == @* ]]; then hdr=1; cat "${a#@}" >> "$S/log/files.$n"; fi ;;
+    --data-urlencode) if [[ $a == *@* ]]; then cat "${a#*@}" >> "$S/log/files.$n"; fi ;;
+  esac
+  prev=$a
+  url=$a
+done
+code=200; body=''
+case $url in
+  https://ghcr.io/token*) body='{"token":"ANONTOKEN123"}' ;;
+  https://ghcr.io/v2/*) body='{"name":"x/botto-config-api","tags":["0.1.0","0.2.0","latest","0.10.1","sha-abc"]}' ;;
+  */protocol/openid-connect/token) body='{"access_token":"SENTINEL-TOKEN-ABC","expires_in":60}' ;;
+  */v1/admin/me) (( hdr )) || code=401 ;;
+esac
+if [[ -n $out && $out != /dev/null ]]; then printf '%s' "$body" > "$out"; else [[ $out == /dev/null ]] || printf '%s' "$body"; fi
+case " $* " in *"%{http_code}"*) printf '%s' "$code" ;; esac
+exit 0
