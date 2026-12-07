@@ -29,7 +29,19 @@ cmd_teardown() {
 
   if confirm "Also drop the database and the three roles in PostgreSQL?" n CS_DROP_DB; then
     discover_pg
-    ask CS_DB_NAME "Database name" "configuration" valid_ident
+    local saved=${CS_DB_NAME-} typed
+    if (( NONINTERACTIVE )); then
+      [[ -n $saved ]] || die "No database name. Set CS_DB_NAME and pass --confirm <name>."
+    else
+      printf 'Type the name of the database to drop (no default): ' >&2
+      IFS= read -r typed || die "No more input."
+      typed=${typed%$'\r'}
+      valid_ident "$typed" || die "That is not a valid database name."
+      if [[ -n $saved && $typed != "$saved" ]]; then
+        confirm "The saved answer is '$saved', you typed '$typed'. Drop '$typed'?" n || die "Cancelled."
+      fi
+      CS_DB_NAME=$typed
+    fi
     init_secdir
     local r list="" users
     for r in "${DB_ROLES[@]}"; do list+="'$r',"; done
@@ -39,8 +51,7 @@ cmd_teardown() {
     else
       die "Confirmation did not match. The database was not dropped."
     fi
-    users=$(pg_query postgres "SELECT datname FROM pg_database WHERE datname <> '$CS_DB_NAME' AND datdba IN (SELECT oid FROM pg_roles WHERE rolname IN ($list)) UNION SELECT d.datname FROM pg_shdepend s JOIN pg_database d ON d.oid = s.dbid WHERE s.refclassid = 'pg_authid'::regclass AND s.refobjid IN (SELECT oid FROM pg_roles WHERE rolname IN ($list)) AND d.datname <> '$CS_DB_NAME'") \
-      || die "Could not check whether other databases use the roles, so the roles were kept."
+    users=$(other_dbs_using_roles) || die "Could not check whether other databases use the roles, so the roles were kept."
     users=${users//$'\r'/}
     if [[ -n $users ]]; then
       warn "The roles are NOT dropped: these other databases use them: $(printf '%s' "$users" | tr '\n' ' ')"

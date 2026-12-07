@@ -95,6 +95,40 @@ cmd_deploy() {
   say "Deploy step finished. Next: configsvc.sh expose, then configsvc.sh verify."
 }
 
+# ---- TLS file checks (mode a) -----------------------------------------------------------------------------
+# openssl as the same user that will read the files (sudo when kubectl runs with sudo). Nothing secret is printed.
+ossl() { if [[ ${KC[0]} == sudo ]]; then sudo openssl "$@"; else openssl "$@"; fi; }
+
+# host_in_cert HOST SANTEXT: the host is listed as DNS:host, or covered by a wildcard DNS:*.rest
+host_in_cert() {
+  local h=$1 s=" ${2//,/ } " rest=${1#*.}
+  [[ $s == *" DNS:$h "* || $s == *" DNS:*.$rest "* ]]
+}
+
+# check_tls_files CERT KEY HOST...: fails (returns 1) with a clear message. Prints no key material.
+check_tls_files() {
+  local cert=$1 key=$2 h san subj h1 h2 bad=0; shift 2
+  if ! command -v openssl >/dev/null 2>&1; then warn "openssl is not installed, so the certificate was not checked."; return 0; fi
+  ossl x509 -in "$cert" -noout >/dev/null 2>&1 || { warn "The certificate file is not readable or not a PEM certificate: $cert"; return 1; }
+  san=$(ossl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null | grep -i 'DNS:' | tr -d '
+' | sed 's/^[[:space:]]*//' || true)
+  subj=$(ossl x509 -in "$cert" -noout -subject 2>/dev/null || true)
+  say "Certificate subject: ${subj#subject=}"
+  for h in "$@"; do
+    if host_in_cert "$h" "$san" || [[ $subj == *"CN = $h"* || $subj == *"CN=$h"* ]]; then say "  covers $h: yes"
+    else warn "The certificate does not cover the host $h (subject alternative names: ${san:-none})."; bad=1; fi
+  done
+  if ! ossl x509 -in "$cert" -noout -checkend 0 >/dev/null 2>&1; then warn "The certificate has expired: $(ossl x509 -in "$cert" -noout -enddate 2>/dev/null)"; bad=1
+  elif ! ossl x509 -in "$cert" -noout -checkend 1209600 >/dev/null 2>&1; then warn "The certificate expires in under 14 days: $(ossl x509 -in "$cert" -noout -enddate 2>/dev/null)"
+  else say "  not after: $(ossl x509 -in "$cert" -noout -enddate 2>/dev/null | sed 's/^notAfter=//') (more than 14 days left)"; fi
+  h1=$(ossl x509 -in "$cert" -noout -pubkey 2>/dev/null | ossl sha256 2>/dev/null | awk '{print $NF}') || h1=""
+  h2=$(ossl pkey -in "$key" -pubout 2>/dev/null | ossl sha256 2>/dev/null | awk '{print $NF}') || h2=""
+  if [[ -z $h2 ]]; then warn "The key file is not readable or not a PEM private key: $key"; bad=1
+  elif [[ -z $h1 || $h1 != "$h2" ]]; then warn "The private key does not belong to the certificate (the public key hashes differ)."; bad=1
+  else say "  key matches the certificate: yes"; fi
+  (( bad == 0 )) || return 1
+}
+
 # ---- expose -----------------------------------------------------------------------------------------------
 print_nginx_hint() {
   cat <<EOT
@@ -141,6 +175,7 @@ cmd_expose() {
     a)
       ask CS_TLS_CERT "Path of the certificate file (full chain, PEM)" "" valid_path
       ask CS_TLS_KEY "Path of the private key file (PEM; its contents are never printed)" "" valid_path
+      check_tls_files "$CS_TLS_CERT" "$CS_TLS_KEY" "$CS_UI_HOST" "$CS_API_HOST"         || die "The certificate check failed (see above). Nothing was created. Fix the files or the host names and run expose again."
       ensure_namespace
       apply_secret tls "$CS_TLS_SECRET" "--cert=$CS_TLS_CERT" "--key=$CS_TLS_KEY" ;;
     b) say "Mode b: plain http through Traefik (entrypoint web). The load balancer in front must end TLS and forward to this node." ;;

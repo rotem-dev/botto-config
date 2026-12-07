@@ -2,8 +2,10 @@
 # Fake curl for run-tests.sh. Records argv; secrets read from a file (-H @file, --data-urlencode name@file) go to files.N.
 S=${STUB_DIR:?STUB_DIR is not set}
 mkdir -p "$S/log"
-n=$(( $(cat "$S/log/seq" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$S/log/seq"
-{ printf 'curl'; for a in "$@"; do printf ' %q' "$a"; done; printf '\n'; } >> "$S/log/argv.log"
+# unique id per call; whole argv line in ONE write (kubectl create | kubectl replace run concurrently)
+n="$$.$RANDOM"
+line=curl; for a in "$@"; do line+=$(printf ' %q' "$a"); done
+printf '%s\n' "$line" >> "$S/log/argv.log"
 out=""; hdr=0; url=""; prev=""
 for a in "$@"; do
   case $prev in

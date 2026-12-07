@@ -6,6 +6,7 @@
 # They are never on a command line and never "applied" (apply would store them in an annotation).
 
 # apply_secret KIND NAME create-args...   KIND is generic or tls; the args are --from-file=KEY=/path pairs, or --cert and --key.
+SECRET_REPLACED=0
 apply_secret() {
   local kind=$1 name=$2; shift 2
   if kc -n "$CS_NAMESPACE" get secret "$name" >/dev/null 2>&1; then
@@ -15,10 +16,24 @@ apply_secret() {
       kc -n "$CS_NAMESPACE" create secret "$kind" "$name" "$@" --dry-run=client -o yaml | kc -n "$CS_NAMESPACE" replace -f - >/dev/null \
         || die "Replacing the Secret $name failed."
       say "Secret $name replaced."
+      SECRET_REPLACED=1
     fi
   else
     kmut -n "$CS_NAMESPACE" create secret "$kind" "$name" "$@"
   fi
+}
+
+# offer_restart: after a Secret was replaced, pods and jobs still hold the old value. Offers a rolling restart of the API.
+# CronJobs (retention, registry sync) read the Secret when each run starts, so they pick it up on their next run.
+offer_restart() {
+  (( SECRET_REPLACED )) || return 0
+  if (( DRYRUN )) || kc -n "$CS_NAMESPACE" get deployment configuration-api >/dev/null 2>&1; then
+    say "The running API pods still use the old Secret. The CronJobs pick up the new one on their next run."
+    if confirm "Restart deployment/configuration-api now?" y CS_RESTART_AFTER_SECRET; then
+      kmut -n "$CS_NAMESPACE" rollout restart deployment/configuration-api
+    fi
+  fi
+  SECRET_REPLACED=0
 }
 
 # store_db_secret: needs $SECDIR/pw.<role> for the three roles and the PostgreSQL answers.
@@ -61,14 +76,14 @@ cmd_secrets() {
   if kc -n "$CS_NAMESPACE" get secret configuration-db >/dev/null 2>&1; then
     keys=$(kc -n "$CS_NAMESPACE" get secret configuration-db -o go-template='{{range $k, $v := .data}}{{$k}} {{end}}' 2>/dev/null || true)
     say "Secret configuration-db exists (keys: ${keys:-unknown})."
-    if confirm "Replace configuration-db with passwords you type now?" n CS_REPLACE_DB_SECRET; then build_db_secret_typed; fi
+    if confirm "Replace configuration-db with passwords you type now?" n CS_REPLACE_DB_SECRET; then build_db_secret_typed; offer_restart; fi
   else
     build_db_secret_typed
   fi
 
   if kc -n "$CS_NAMESPACE" get secret configuration-keycloak-sync >/dev/null 2>&1; then
     say "Secret configuration-keycloak-sync exists."
-    if confirm "Replace it with a client secret you type now?" n CS_REPLACE_SYNC_SECRET; then store_sync_secret; fi
+    if confirm "Replace it with a client secret you type now?" n CS_REPLACE_SYNC_SECRET; then store_sync_secret; offer_restart; fi
   else
     store_sync_secret
   fi

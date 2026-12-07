@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # database: roles, database, citext, passwords, login tests. Sourced by configsvc.sh.
 #
-# The names are fixed by the migrations and the manifests (docs/manual/deploy-kubernetes.md, section 7):
+# The names are fixed by the migrations and the manifests (docs/manual/deploy-kubernetes.md, section 5.2):
 #   configuration_owner      schema owner; used only by the migrate Job (ConnectionStrings__Migrations)
 #   configuration_api        API, registry sync (ConnectionStrings__Configuration)
 #   configuration_retention  retention Job (ConnectionStrings__Retention)
@@ -104,14 +104,16 @@ set_role_password() {
   fi
 }
 
-# Read the three connection-string passwords of the existing Secret into $SECDIR/pw.<role>. Returns 1 if not possible.
+# Read the three connection-string passwords of the Secret configuration-db in namespace $1 (default: this one) into
+# $SECDIR/pw.<role>. Only the password part is kept, so the Database= name of the other install does not matter. Nothing is printed.
+# Returns 1 if not possible.
 load_pws_from_secret() {
-  local role key pw
-  kc -n "$CS_NAMESPACE" get secret configuration-db >/dev/null 2>&1 || return 1
+  local src=${1:-$CS_NAMESPACE} role key pw
+  kc -n "$src" get secret configuration-db >/dev/null 2>&1 || return 1
   init_secdir
   for role in "${DB_ROLES[@]}"; do
     key=$(role_secret_key "$role")
-    pw=$(kc -n "$CS_NAMESPACE" get secret configuration-db -o "jsonpath={.data.$key}" 2>/dev/null | base64 -d 2>/dev/null \
+    pw=$(kc -n "$src" get secret configuration-db -o "jsonpath={.data.$key}" 2>/dev/null | base64 -d 2>/dev/null \
            | sed -n 's/.*;Password=\([^;]*\).*/\1/p' | tr -d '\n') || pw=""
     [[ -n $pw ]] || return 1
     ( umask 077; printf '%s' "$pw" > "$SECDIR/pw.$role" )
@@ -137,6 +139,67 @@ test_logins() {
     else warn "login FAILED: $r (wrong password, or pg_hba.conf does not allow the pod network)"; bad=1; fi
   done
   return $bad
+}
+
+# Other databases on this server that use the shared roles (one name per line). The database of this install is left out.
+other_dbs_using_roles() {
+  local r list=""
+  for r in "${DB_ROLES[@]}"; do list+="'$r',"; done
+  list=${list%,}
+  pg_query postgres "SELECT datname FROM pg_database WHERE datname <> '$CS_DB_NAME' AND datdba IN (SELECT oid FROM pg_roles WHERE rolname IN ($list)) UNION SELECT d.datname FROM pg_shdepend s JOIN pg_database d ON d.oid = s.dbid WHERE s.refclassid = 'pg_authid'::regclass AND s.refobjid IN (SELECT oid FROM pg_roles WHERE rolname IN ($list)) AND d.datname <> '$CS_DB_NAME'" | tr -d '\r'
+}
+
+valid_cmode() { [[ $1 =~ ^[ctr]$ ]]; }
+
+# Copy the three passwords from the Secret configuration-db of another namespace (nothing is printed).
+copy_pws_from_namespace() {
+  local cands first src
+  cands=$(kc get secret configuration-db -A --no-headers -o custom-columns='NS:.metadata.namespace' 2>/dev/null | grep -vx "$CS_NAMESPACE" || true)
+  if [[ -n $cands ]]; then say "Namespaces with a configuration-db Secret:"; printf '%s\n' "$cands" | sed 's/^/  /'; else say "No other namespace has a configuration-db Secret."; fi
+  first=$(printf '%s\n' "$cands" | head -n 1)
+  ask CS_COPY_FROM_NS "Namespace to copy the passwords from" "$first" valid_dns1123
+  src=$CS_COPY_FROM_NS
+  [[ $src != "$CS_NAMESPACE" ]] || { warn "That is this namespace."; return 1; }
+  load_pws_from_secret "$src" || { warn "Could not read the passwords from the Secret configuration-db in $src."; return 1; }
+  say "Copied the three passwords from namespace $src (in memory only, nothing shown)."
+}
+
+# reset_confirmed DEFAULT: asks before new passwords are set on the shared roles. If other databases use them, it names
+# them and needs the typed word "reset". The default is never a reset when roles already have passwords.
+reset_confirmed() {
+  local others
+  others=$(other_dbs_using_roles 2>/dev/null) || others=""
+  if [[ -n $others ]]; then
+    warn "These other databases use the shared roles: $(printf '%s' "$others" | tr '\n' ' ')"
+    warn "A reset gives the roles new passwords. Those installs then fail to connect until their Secrets are updated."
+    confirm_name "Reset the passwords of the shared roles." "reset"
+  else
+    confirm "Set new passwords for all three roles now?" "$1" CS_RESET_PASSWORDS
+  fi
+}
+
+# The roles have passwords, but this namespace has no working Secret. Sets RESET_PW=1 (new passwords) or HAVE_PW=1 and
+# STORE_NEEDED=1 (passwords found and tested; the Secret must be written).
+existing_pw_menu() {
+  local m
+  say "The roles already have passwords, but this namespace has no working Secret configuration-db."
+  say "The roles are shared by every database on this server, so a reset would break other installs."
+  say "  c) copy the passwords from another namespace's configuration-db Secret (recommended)"
+  say "  t) type the existing passwords (hidden)"
+  say "  r) reset them (needs a typed confirmation)"
+  while :; do
+    ask CS_EXISTING_PW_MODE "Choose c, t or r" "c" valid_cmode
+    m=$CS_EXISTING_PW_MODE
+    case $m in
+      c) if copy_pws_from_namespace && test_logins; then HAVE_PW=1; STORE_NEEDED=1; return 0; fi ;;
+      t) local role
+         for role in "${DB_ROLES[@]}"; do read_secret_file "$SECDIR/pw.$role" "Existing password of $role"; done
+         if test_logins; then HAVE_PW=1; STORE_NEEDED=1; return 0; fi ;;
+      r) if reset_confirmed n; then RESET_PW=1; return 0; fi ;;
+    esac
+    (( ! NONINTERACTIVE )) || die "That choice did not work (see above). Nothing was reset."
+    CS_EXISTING_PW_MODE=""
+  done
 }
 
 # ---- the subcommand ---------------------------------------------------------------------------------------
@@ -193,28 +256,31 @@ cmd_database() {
   pg_apply_sql postgres "$sql"
   say "Roles, database, grants and citext are in place."
 
-  # 2. passwords
+  # 2. passwords. Roles that already have passwords are shared with other installs: never reset them by default.
   (( DRYRUN )) || pg_load_state
-  local need=0 reset=0 have_pw=0
-  for r in "${DB_ROLES[@]}"; do [[ -n ${ROLE_EXISTS[$r]-} && ${ROLE_HASPW[$r]-f} == t ]] || need=1; done
-  if (( need == 0 )) && ! (( DRYRUN )); then
-    if load_pws_from_secret; then
-      have_pw=1
-      say "Testing the logins with the passwords stored in the Secret configuration-db:"
-      if test_logins; then say "All three roles can log in. Nothing to fix."
-      else need=1; fi
+  local nopw=0 anypw=0 reset=0
+  HAVE_PW=0; STORE_NEEDED=0; RESET_PW=0
+  for r in "${DB_ROLES[@]}"; do
+    [[ -n ${ROLE_EXISTS[$r]-} && ${ROLE_HASPW[$r]-f} == t ]] || nopw=1
+    [[ ${ROLE_HASPW[$r]-f} != t ]] || anypw=1
+  done
+  if (( DRYRUN )); then
+    say "[dry-run] would check the passwords. If the roles have none: set them. If they have and this namespace has no Secret: copy, type or (typed confirmation) reset."
+  elif (( nopw == 0 )); then
+    if load_pws_from_secret && { say "Testing the logins with the passwords stored in the Secret configuration-db:"; test_logins; }; then
+      HAVE_PW=1; say "All three roles can log in. Nothing to fix."
+      if confirm "Reset the passwords anyway?" n CS_RESET_PASSWORDS && reset_confirmed n; then RESET_PW=1; fi
     else
-      warn "All roles have a password, but the Secret configuration-db is missing or unreadable, so they cannot be tested."
-      need=1
+      existing_pw_menu
     fi
+  elif (( anypw )); then
+    say "Some roles have a password and some do not."
+    existing_pw_menu
+  else
+    say "The roles have no passwords yet."
+    if reset_confirmed y; then RESET_PW=1; else die "Cancelled. The roles have no usable password until you do."; fi
   fi
-  if (( need )); then
-    say "The passwords must be (re)set for all three roles."
-    confirm "Set new passwords for all three roles now?" y CS_RESET_PASSWORDS || die "Cancelled. The roles have no usable password until you do."
-    reset=1
-  elif confirm "Reset the passwords anyway (the pods are restarted afterwards by you; the Secret is replaced)?" n CS_RESET_PASSWORDS; then
-    reset=1
-  fi
+  reset=$RESET_PW
 
   if (( reset )); then
     ask CS_DB_PW_MODE "Passwords: (g) generate random ones, kept only in the Kubernetes Secret, or (t) type your own" "g" valid_pwmode
@@ -233,7 +299,7 @@ cmd_database() {
       fi
       set_role_password "$r" "$SECDIR/pw.$r"
     done
-    have_pw=1
+    HAVE_PW=1
   fi
 
   # 3. check and test
@@ -243,13 +309,14 @@ cmd_database() {
       [[ ${ROLE_HASPW[$r]-f} == t ]] || die "has_password is f for $r. Run the database step again and choose to set the passwords."
     done
     say "has_password=t for all three roles."
-    if (( have_pw )); then
+    if (( reset )); then
       say "Testing the logins:"
       test_logins || die "A login test failed. See the messages above. Nothing was stored in the Secret."
     fi
-    if (( reset )); then
+    if (( reset || STORE_NEEDED )); then
       ensure_namespace
       store_db_secret
+      offer_restart
     fi
   else
     say "[dry-run] would check has_password, test the three logins and store the Secret configuration-db."

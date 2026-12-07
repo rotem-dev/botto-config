@@ -6,8 +6,10 @@
 #   mutations.log   state-changing calls (the dry-run test asserts this stays empty).
 S=${STUB_DIR:?STUB_DIR is not set}
 mkdir -p "$S/state" "$S/log"
-n=$(( $(cat "$S/log/seq" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$S/log/seq"
-{ printf 'kubectl'; for a in "$@"; do printf ' %q' "$a"; done; printf '\n'; } >> "$S/log/argv.log"
+# unique id per call; whole argv line in ONE write (kubectl create | kubectl replace run concurrently)
+n="$$.$RANDOM"
+line=kubectl; for a in "$@"; do line+=$(printf ' %q' "$a"); done
+printf '%s\n' "$line" >> "$S/log/argv.log"
 mutlog() { printf '%s\n' "$*" >> "$S/log/mutations.log"; }
 
 rest=(); ns=""
@@ -33,6 +35,8 @@ case $1 in
       "get svc") printf 'NAME  TYPE\nconfiguration-api  ClusterIP\n' ;;
       "get pods") printf 'NAME  READY\nconfiguration-api-0  1/1\n' ;;
       "get ingress") printf 'NAME  CLASS\nconfiguration-api  traefik\n' ;;
+      "get deployment configuration-api") [[ -e $st/deploy.any ]] || exit 1 ;;
+      "get secret configuration-db -A"*) for d in "$st"/secret.*.configuration-db; do [[ -d $d ]] || continue; b=${d##*/secret.}; echo "${b%.configuration-db}"; done ;;
       "get namespace "*) [[ -e $st/ns.$3 ]] || { echo "Error from server (NotFound)" >&2; exit 1; } ;;
       "get secret "*)
         [[ -d $(sdir "$3") ]] || { echo "Error from server (NotFound)" >&2; exit 1; }
@@ -79,7 +83,8 @@ case $1 in
     sed -n 's/^  \([A-Za-z0-9_.]*\): \(.*\)$/\1\t\2/p' "$S/log/stdin.$n" | while IFS=$'\t' read -r k v; do
       [[ $k == name ]] || printf '%s' "$v" > "$(sdir "$name")/$k"
     done ;;
-  apply) mutlog "apply $*" ;;
+  apply) mutlog "apply $*"; [[ " $* " == *" -l "* ]] || touch "$st/deploy.any" ;;
+  label) mutlog "label $*" ;;
   delete)
     mutlog "delete $*"
     [[ $2 != namespace ]] || rm -f "$st/ns.$3" ;;

@@ -104,4 +104,7 @@ cmd_namespace() {
 ensure_namespace() {
   if ns_exists; then say "Namespace $CS_NAMESPACE exists."; return 0; fi
   kmut create namespace "$CS_NAMESPACE"
+  # Same labels as the manual path (guide section 5.1): warn and audit only. The manifests set runAsNonRoot, a seccomp profile,
+  # no privilege escalation and drop ALL capabilities, but "enforce" has not been tried on a real cluster, so it is not set.
+  kmut label namespace "$CS_NAMESPACE" pod-security.kubernetes.io/warn=restricted pod-security.kubernetes.io/audit=restricted --overwrite
 }

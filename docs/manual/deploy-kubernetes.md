@@ -175,36 +175,16 @@ Use this to try everything again from zero without touching your first install. 
 | Keycloak | shared realm; the UI client needs the trial UI address too (section 3) | or use only the port-forward and skip sign-in |
 | Cluster-scoped objects | **only the namespace itself** | the manifests have no ClusterRole, no PersistentVolume and no CRD. The namespace is removed by `teardown`. Files on disk (overlay folder and answers file) stay and are git-ignored |
 
-### The password risk (read this before you run `database` for the trial)
+### The shared roles (read this before you run `database` for the trial)
 
-The `database` step, run for the second database, sees that all three roles exist and have a password. It then looks for the passwords in the Secret
-`configuration-db` **of the new namespace**. That Secret does not exist yet, so it says it cannot test the logins and asks
-**"Set new passwords for all three roles now?"** (default yes). If you say yes, it sets **new** passwords on the three shared roles. **The first install is then broken:**
-its Secret still holds the old passwords, so every **new** database connection of the first install fails (running connections stay open until the pool recycles). If you say no, the script stops.
+The `database` step sees that the three roles exist and have passwords, and that the new namespace has no `configuration-db` Secret. It does **not** reset them by default (a reset
+would break the first install). It offers three choices (`CS_EXISTING_PW_MODE`):
 
-Choose one of these. **I recommend A.**
-
-- **A (recommended): reuse the passwords, do not reset.** Copy the first install's Secret into the new namespace with the database name changed, **before** you run `database`. The passwords never appear on the screen.
-  Then `database` finds the Secret, tests the three logins, says "Nothing to fix", and asks "Reset the passwords anyway?" (default no: answer `n`). (**Not tested.**)
-
-  ```bash
-  bash deploy/scripts/configsvc.sh -n configuration-trial namespace
-  umask 077
-  D=$(mktemp -d)
-  for k in ConnectionStrings__Configuration ConnectionStrings__Retention ConnectionStrings__Migrations; do
-    kubectl -n configuration get secret configuration-db -o "jsonpath={.data.$k}" | base64 -d \
-      | sed 's/Database=configuration;/Database=configuration_trial;/' > "$D/$k"
-  done
-  kubectl -n configuration-trial create secret generic configuration-db \
-    --from-file=ConnectionStrings__Configuration="$D/ConnectionStrings__Configuration" \
-    --from-file=ConnectionStrings__Retention="$D/ConnectionStrings__Retention" \
-    --from-file=ConnectionStrings__Migrations="$D/ConnectionStrings__Migrations"
-  shred -u "$D"/* 2>/dev/null; rm -rf "$D"; unset D
-  ```
-  (Example names: first namespace `configuration`, trial `configuration-trial`. Add `sudo` before each `kubectl` if you need it. `Database=configuration;` with the semicolon must match the first install's database name.)
-- **B: type the same passwords everywhere.** Use mode `t` (typed) for both installs and type the same three passwords each time. The reset then sets the same values again and nothing breaks. This needs the first install to have been made with passwords you know.
-- **C: use a separate PostgreSQL server** for the trial. Then nothing is shared. (Run the scripts with another PostgreSQL namespace and pod.)
-- **If you do not mind breaking the first install:** reset, then run `secrets` and restart the first install's pods. **Not recommended** if anyone uses it.
+- **c (default, recommended): copy the passwords** from the first install's Secret. The script lists the namespaces that have one, asks which to use, writes the new Secret with the new database name,
+  and tests the three logins. The passwords are not shown. (**Not tested** on a real cluster.)
+- **t: type the existing passwords** (hidden). Use it if you know them.
+- **r: reset.** The script names the other databases that use the roles and needs the typed word `reset`. The first install then fails to connect until its Secret is updated. Not recommended.
+- Or use a separate PostgreSQL server for the trial (then nothing is shared).
 
 ### Run it
 

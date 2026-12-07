@@ -25,8 +25,8 @@ hash of each database password (see "Setting passwords"); without it the script 
 | Subcommand | What it does |
 |---|---|
 | `preflight` | Checks the tools. Shows the context, nodes, k3s version, Traefik and storage class. You type `yes` to confirm the cluster. Finds PostgreSQL (StatefulSets with `postgres` in the name; the pod's `POSTGRES_USER`, read by name only) and asks you to confirm namespace, pod, service, port and admin user. |
-| `namespace` | Creates the namespace (default `configuration`). |
-| `database` | Creates the roles `configuration_owner`, `configuration_api`, `configuration_retention`, the database (owner `configuration_owner`), closes it to PUBLIC, grants CONNECT, creates `citext`. Sets the passwords: `g` random (kept only in the Secret) or `t` typed (hidden, twice). Checks `has_password` (prints `t` or `f` only) and tests a real login per role through `<service>.<namespace>.svc.cluster.local`. Stores `configuration-db`. Run again later: it tests the logins with the Secret's passwords and offers a reset. |
+| `namespace` | Creates the namespace (default `configuration`) with the labels `pod-security.kubernetes.io/warn=restricted` and `audit=restricted` (warn and audit only, like the manual path; `enforce` is not set because it was not tried on a real cluster). |
+| `database` | Creates the roles `configuration_owner`, `configuration_api`, `configuration_retention`, the database (owner `configuration_owner`), closes it to PUBLIC, grants CONNECT, creates `citext`. Sets the passwords: `g` random (kept only in the Secret) or `t` typed (hidden, twice). Checks `has_password` (prints `t` or `f` only) and tests a real login per role through `<service>.<namespace>.svc.cluster.local`. Stores `configuration-db`. Run again later: it tests the logins with the Secret's passwords and offers a reset (default no). If the roles already have passwords but this namespace has no Secret (a second database on the same server), see "Shared roles" below. |
 | `secrets` | Creates or replaces `configuration-db` (three connection strings) and `configuration-keycloak-sync` (the registry-sync client secret, hidden). |
 | `overlay` | Asks for Keycloak, images, hosts and the exposure mode. Writes the private overlay `deploy/k8s/overlays/local-<namespace>/`, renders it and shows kinds, names, images and hosts. Offers a Keycloak check from inside the cluster. Prints the Keycloak client settings. |
 | `deploy` | Shows the summary and asks. Deletes the old migrate Job, applies part 1 (`-l 'app.kubernetes.io/component notin (api,ui,cron)'`), waits for the migrate Job and shows its logs, applies the rest, waits for the rollouts, starts the first registry sync and shows its logs. |
@@ -83,6 +83,25 @@ Those `SET` lines need a superuser admin. Some risk remains (extensions that rec
 Login tests run `psql` inside the postgres pod against `<service>.<namespace>.svc.cluster.local`. The password goes in on stdin
 (`IFS= read -r PGPASSWORD; export PGPASSWORD`), so it is not in any argument list. The admin password (if the pod has
 `POSTGRES_PASSWORD`) is used from inside the pod and never leaves it.
+
+## Shared roles: a second database on the same server
+
+The three roles exist once per PostgreSQL server and have one password. If they already have passwords and this namespace has no
+Secret `configuration-db`, the `database` step does **not** reset by default. It offers:
+
+- `c` (default): copy the passwords from another namespace's `configuration-db` Secret. It lists the namespaces that have one (names only), asks which
+  to use (`CS_COPY_FROM_NS`), keeps only the password parts in the private folder, writes the new Secret with the new `Database=` name, and tests the three logins.
+  Nothing is printed.
+- `t`: type the existing passwords (hidden).
+- `r`: reset. It names the other databases that use the roles (found with a query) and needs the typed word `reset` (`--confirm reset` when non-interactive).
+
+Choose with `CS_EXISTING_PW_MODE=c|t|r`. After a Secret is replaced, the script offers `kubectl rollout restart deployment/configuration-api`
+(default yes if the deployment exists; `CS_RESTART_AFTER_SECRET=y|n`). The CronJobs read the Secret when each run starts, so they pick it up on their next run.
+
+For expose mode `a` the certificate is checked first, with `openssl` and without printing the key: both hosts are covered by the subject alternative names
+(wildcards count), the certificate is not expired (a warning under 14 days), and the public key hashes of certificate and key match. Any failure stops before the Secret is made.
+
+`teardown` has no default database name: you type it, and if it differs from the saved answer you must confirm the difference.
 
 ## What the database step creates, and what the migrations do
 

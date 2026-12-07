@@ -17,7 +17,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/cs-tests.XXXXXX")
 NS="cstest-$$"
 OVL="$REPO/deploy/k8s/overlays/local-$NS"
 PASS=0; FAIL=0; SKIP=0; RUN=0
-PATTERN='SENTINEL|ANONTOKEN'
+PATTERN='SENTINEL|ANONTOKEN|PRIVATE KEY'
 
 # CS_TEST_KEEP=1 keeps the temp folder (stub logs, outputs) for debugging.
 trap '[[ -n ${CS_TEST_KEEP:-} ]] && echo "kept: $T" || rm -rf -- "$T"; rm -rf -- "$OVL" "$REPO/deploy/scripts/.answers.$NS.env"' EXIT
@@ -63,8 +63,23 @@ run_cs() {
   RC=$?
 }
 EXTRA_ENV=(X_UNUSED=1)
-printf 'FAKE-CERTIFICATE-PEM' > "$T/fullchain.pem"
-printf 'SENTINEL-TLSKEY-MATERIAL' > "$T/privkey.pem"
+# Real certificates for the expose checks (made with the real openssl; skipped if there is none).
+REAL_OPENSSL=$(command -v openssl || true)
+[[ -z $REAL_OPENSSL ]] || export STUB_REAL_OPENSSL="$REAL_OPENSSL"
+mkcert() { # mkcert NAME DAYS SAN
+  ( cd "$T" && MSYS_NO_PATHCONV=1 "$REAL_OPENSSL" req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$1.key" -out "$1.crt" \
+    -subj "/CN=ui.example.org" -days "$2" -addext "subjectAltName=$3" >/dev/null 2>&1 )
+}
+if [[ -n $REAL_OPENSSL ]]; then
+  mkcert good 90 "DNS:ui.example.org,DNS:api.example.org"
+  mkcert wild 90 "DNS:*.example.org"
+  mkcert short 5 "DNS:ui.example.org,DNS:api.example.org"
+  mkcert nohost 90 "DNS:ui.example.org"
+  mkcert other 90 "DNS:ui.example.org,DNS:api.example.org"
+  cp "$T/good.crt" "$T/fullchain.pem"; cp "$T/good.key" "$T/privkey.pem"
+else
+  printf 'FAKE-CERTIFICATE-PEM' > "$T/fullchain.pem"; printf 'FAKE-KEY' > "$T/privkey.pem"
+fi
 
 # scan_leaks LABEL: the sentinel rule (see the header).
 scan_leaks() {
@@ -129,6 +144,7 @@ run_cs --yes all
 check "all: exit code 0" test "$RC" -eq 0
 [[ $RC -eq 0 ]] || { sed 's/^/    | /' "$ERR" | tail -15; sed 's/^/    | /' "$OUT" | tail -15; }
 check "namespace was created" test -e "$STUB_DIR/state/ns.$NS"
+check "namespace got pod-security warn/audit labels" grep -q 'label namespace .*pod-security.kubernetes.io/warn=restricted' "$STUB_DIR/log/mutations.log"
 check "all three roles have a password" bash -c "[[ \$(grep -c '|t\$' '$STUB_DIR/state/roles') -eq 3 ]]"
 check "database exists, owned by configuration_owner" grep -q configuration_owner "$STUB_DIR/state/db_owner"
 check "secret configuration-db was created (create, not apply)" grep -q 'create secret generic configuration-db' "$STUB_DIR/log/mutations.log"
@@ -176,21 +192,60 @@ check "second run sets no password" bash -c "! tail -n +$((M0+1)) '$STUB_DIR/log
 check "second run tested the logins with the Secret's passwords" grep -q 'login ok:      configuration_retention' "$OUT"
 # one role loses its password: the run must fix it
 sed -i 's/^configuration_retention|t$/configuration_retention|f/' "$STUB_DIR/state/roles"
-INPUT=""; EXTRA_ENV=(CS_DB_PW_MODE=g CS_RESET_PASSWORDS=y)
+INPUT=""; EXTRA_ENV=(CS_DB_PW_MODE=g CS_RESET_PASSWORDS=y CS_EXISTING_PW_MODE=r)
 M1=$(wc -l < "$STUB_DIR/log/mutations.log")
 run_cs --yes database
 check "repair run: exit code 0" test "$RC" -eq 0
 check "repair run replaced the Secret (replace, not create)" bash -c "tail -n +$((M1+1)) '$STUB_DIR/log/mutations.log' | grep -q 'replace secret configuration-db'"
+check "after the Secret was replaced the API restart was done" grep -q 'rollout restart deployment/configuration-api' "$STUB_DIR/log/mutations.log"
 check "generated password reached the Secret" grep -q 'Password=SENTINELGENERATEDPW0123456789abc' "$STUB_DIR/state/secret.$NS.configuration-db/ConnectionStrings__Retention"
 check "all roles have a password again" bash -c "[[ \$(grep -c '|t\$' '$STUB_DIR/state/roles') -eq 3 ]]"
 scan_leaks "database re-run"
 # a login that fails stops the run before the Secret is written
 sed -i 's/^configuration_api|t$/configuration_api|f/' "$STUB_DIR/state/roles"
-EXTRA_ENV=(CS_DB_PW_MODE=g CS_RESET_PASSWORDS=y STUB_FAIL_LOGIN=configuration_api)
+EXTRA_ENV=(CS_DB_PW_MODE=g CS_RESET_PASSWORDS=y CS_EXISTING_PW_MODE=r STUB_FAIL_LOGIN=configuration_api)
 run_cs --yes database
 check "a failed login test fails the step" test "$RC" -ne 0
 check "failure message names the role" grep -q 'login FAILED: configuration_api' "$ERR"
 scan_leaks "failed login"
+
+# ============================================================================================================
+section "Shared roles: a second database copies the passwords, and the default is never a reset"
+setup_shared() { # roles with passwords, first install's Secret in namespace firstns, no Secret in this namespace
+  BASE_STATE
+  printf 'configuration_owner|t\nconfiguration_api|t\nconfiguration_retention|t\n' > "$STUB_DIR/state/roles"
+  echo configuration_owner > "$STUB_DIR/state/db_owner"
+  mkdir -p "$STUB_DIR/state/secret.firstns.configuration-db"
+  local k r
+  for r in Configuration:api Retention:retention Migrations:owner; do
+    printf 'Host=postgres.infra.svc.cluster.local;Port=5432;Database=firstdb;Username=configuration_%s;Password=SENTINEL-COPY-%s' "${r#*:}" "${r#*:}" \
+      > "$STUB_DIR/state/secret.firstns.configuration-db/ConnectionStrings__${r%%:*}"
+  done
+  printf 'firstdb\n' > "$STUB_DIR/state/other_users"
+}
+setup_shared; INPUT=""; EXTRA_ENV=(CS_COPY_FROM_NS=firstns)
+run_cs --yes database
+check "copy (the default): exit code 0" test "$RC" -eq 0
+check "copy: candidate namespaces were listed" grep -q '  firstns' "$OUT"
+check "copy: no password was set" bash -c "! grep -q 'PASSWORD' '$STUB_DIR/log/mutations.log'"
+check "copy: Secret written with the NEW database name and the copied password" grep -q 'Database=cfgtest;Username=configuration_api;Password=SENTINEL-COPY-api' "$STUB_DIR/state/secret.$NS.configuration-db/ConnectionStrings__Configuration"
+check "copy: the first install's Secret is unchanged" grep -q 'Database=firstdb' "$STUB_DIR/state/secret.firstns.configuration-db/ConnectionStrings__Configuration"
+check "copy: logins were tested" grep -q 'login ok:      configuration_owner' "$OUT"
+scan_leaks "copy from another namespace"
+setup_shared; rm -rf "$STUB_DIR/state/secret.firstns.configuration-db"; INPUT=""; EXTRA_ENV=()
+run_cs --yes database
+check "no choice given and nothing to copy: nothing is reset" bash -c "test $RC -ne 0 && ! grep -q 'PASSWORD' '$STUB_DIR/log/mutations.log'"
+setup_shared; rm -rf "$STUB_DIR/state/secret.firstns.configuration-db"; EXTRA_ENV=(CS_EXISTING_PW_MODE=r CS_DB_PW_MODE=g CS_RESET_PASSWORDS=y)
+run_cs --yes database
+check "reset needs the typed word when other databases use the roles" bash -c "test $RC -ne 0 && ! grep -q 'PASSWORD' '$STUB_DIR/log/mutations.log'"
+check "the warning names the other database" grep -q 'firstdb' "$ERR"
+run_cs --yes --confirm reset database
+check "with the typed confirmation the reset goes ahead" grep -q 'ALTER ROLE configuration_api PASSWORD' "$STUB_DIR/log/mutations.log"
+setup_shared; INPUT=$'SENTINEL-TYPED-OWNER\nSENTINEL-TYPED-API\nSENTINEL-TYPED-RET\n'; EXTRA_ENV=(CS_EXISTING_PW_MODE=t)
+run_cs --yes database
+check "typing the existing passwords: exit code 0 and Secret written" bash -c "test $RC -eq 0 && grep -q 'Password=SENTINEL-TYPED-API' '$STUB_DIR/state/secret.$NS.configuration-db/ConnectionStrings__Configuration'"
+scan_leaks "typed existing passwords"
+EXTRA_ENV=()
 
 # ============================================================================================================
 section "Typed password rules"
@@ -319,7 +374,25 @@ BASE_STATE; INPUT=""; MODE=a
 run_cs --yes overlay; run_cs --yes expose
 check "expose a: exit code 0" test "$RC" -eq 0
 check "tls secret created from the file paths" grep -q 'create secret tls configuration-tls' "$STUB_DIR/log/mutations.log"
-check "tls key content is in the cluster state only" grep -q 'SENTINEL-TLSKEY-MATERIAL' "$STUB_DIR/state/secret.$NS.configuration-tls/tls.key"
+check "tls key content is in the cluster state only" grep -q 'PRIVATE KEY' "$STUB_DIR/state/secret.$NS.configuration-tls/tls.key"
+check "certificate check printed 'key matches'" grep -q 'key matches the certificate: yes' "$OUT"
+if [[ -n $REAL_OPENSSL ]]; then
+  tlscase() { # tlscase LABEL CERT KEY WANT(0|1) [ENV]
+    BASE_STATE; INPUT=""; MODE=a; EXTRA_ENV=(CS_TLS_CERT="$T/$2" CS_TLS_KEY="$T/$3")
+    run_cs --yes overlay; run_cs --yes expose
+    if [[ $4 == 0 ]]; then check "TLS $1: accepted" test "$RC" -eq 0
+    else check "TLS $1: refused, no Secret created" bash -c "test $RC -ne 0 && ! grep -q 'create secret tls' '$STUB_DIR/log/mutations.log'"; fi
+  }
+  tlscase "wildcard certificate" wild.crt wild.key 0
+  tlscase "certificate that expires in 5 days (warns)" short.crt short.key 0
+  check "TLS short: warning about under 14 days" grep -q 'expires in under 14 days' "$ERR"
+  tlscase "certificate missing the API host" nohost.crt nohost.key 1
+  check "TLS nohost: message names the host" grep -q 'does not cover the host api.example.org' "$ERR"
+  tlscase "key of another certificate" good.crt other.key 1
+  check "TLS mismatch: message" grep -q 'does not belong to the certificate' "$ERR"
+  scan_leaks "TLS checks"
+  EXTRA_ENV=()
+else skip "TLS file checks (no openssl)"; fi
 scan_leaks "expose mode a"
 MODE=c; run_cs --yes expose
 check "expose c: nginx hint" grep -q 'server 10.0.0.5:8081' "$OUT"
@@ -335,6 +408,15 @@ check "wrong namespace name aborts" test "$RC" -ne 0
 check "nothing was deleted after a wrong name" bash -c "! grep -q 'delete' '$STUB_DIR/log/mutations.log' 2>/dev/null"
 INPUT=""; run_cs --yes teardown
 check "--yes alone does not confirm a deletion" test "$RC" -ne 0
+# the database name has no default: it must be typed, and a difference from the saved answer needs a confirmation
+BASE_STATE; EXTRA_ENV=(CS_DROP_DB=y CS_DB_NAME=cfgtest); printf 'configuration_owner|t\n' > "$STUB_DIR/state/roles"
+INPUT=$'\n'"$NS"$'\n\n\n\n\n\nothername\n\n'
+run_cs teardown
+check "typed database name differing from the saved one is refused by default" bash -c "test $RC -ne 0 && ! grep -q 'DROP DATABASE' '$STUB_DIR/log/mutations.log'"
+INPUT=$'\n'"$NS"$'\n\n\n\n\n\ncfgtest\ncfgtest\ncfgtest\n'
+BASE_STATE; printf 'configuration_owner|t\nconfiguration_api|t\nconfiguration_retention|t\n' > "$STUB_DIR/state/roles"; echo configuration_owner > "$STUB_DIR/state/db_owner"
+run_cs teardown
+check "typing the database name (no default) drops it" grep -q 'sql DROP DATABASE' "$STUB_DIR/log/mutations.log"
 INPUT=$'
 '"$NS"$'
 n
