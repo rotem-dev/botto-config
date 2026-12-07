@@ -4,6 +4,7 @@
 # Not tested on a real cluster. Secrets are never printed, never put on a command line and never written outside
 # a private temp folder that is removed on exit.
 set -euo pipefail
+set +x    # never trace: a trace would print secrets
 
 if (( BASH_VERSINFO[0] < 4 )); then
   echo "ERROR: bash 4 or newer is needed (found $BASH_VERSION)." >&2
@@ -53,11 +54,11 @@ Options (before or after the subcommand):
   --dry-run         print every state-changing command (secrets shown as ***); change nothing.
                     Read-only discovery (kubectl get, SELECT queries, GHCR tag lookup) still runs.
   --yes, -y         do not ask for non-secret values: use environment variables, the answers file or defaults.
-                    Secrets are still read from stdin or the terminal.
+                    Secrets are still asked on the terminal (stdin only with CS_SECRETS_FROM_STDIN=1; see README).
   -n, --namespace NAME   namespace (default: ask; the answers file is deploy/scripts/.answers.<namespace>.env)
   --answers FILE    use this answers file
   --kubectl "CMD"   the kubectl command, for example "sudo kubectl" (or set KUBECTL)
-  --confirm NAME    pre-typed confirmation for teardown (repeat for each name)
+  --confirm WORD    pre-typed confirmation (repeat): a namespace or database name, reset, drop-foreign-db, drop-roles
   -h, --help        help (also: <subcommand> --help)
 EOT
 }
@@ -106,6 +107,7 @@ main() {
   (( ! DRYRUN )) || say "DRY RUN: state-changing commands are printed, not run. Read-only discovery still runs."
   [[ -z $ANSWERS_FILE ]] || load_answers || true
   setup_namespace
+  validate_env
   setup_kubectl
   init_secdir   # in this shell, so the exit trap removes it (a $(...) subshell does not run the trap)
   "cmd_$cmd"

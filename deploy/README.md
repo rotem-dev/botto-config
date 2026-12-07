@@ -149,6 +149,9 @@ from Key Vault, passed as psql variables). Migration 002 grants only to roles th
 migrating, re-run the grant block of `002_grants.sql` as the schema owner. Roles must exist per environment database.
 
 ### Release order and migrations
+(In the commands below and in the sections after this one, a word in angle brackets such as `<ns>` is a placeholder. Replace the **whole word, including the angle brackets**, with your value, for example `configuration`.
+If you type the `<` by mistake, the shell reads it as "take input from a file" and the command fails in a strange way. The guided scripts in `deploy/scripts` have no placeholders.)
+
 1. Create/verify DB roles and secrets (first deploy only).
 2. Run the migration Job with the new image, wait for completion:
    `kubectl -n <ns> delete job configuration-migrate --ignore-not-found`, apply (with `-n <ns>` or the overlay namespace), then

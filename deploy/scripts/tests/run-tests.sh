@@ -53,7 +53,7 @@ set_state() { mkdir -p "$STUB_DIR/state"; }
 run_cs() {
   RUN=$((RUN+1)); OUT="$T/out.$RUN"; ERR="$T/err.$RUN"
   printf '%s' "${INPUT-}" | env PATH="$T/bin:$PATH" CS_TMPBASE="$T/tmp" CS_POLL_INTERVAL=0 \
-      CS_NAMESPACE="$NS" KUBECTL=kubectl CS_DB_NAME=cfgtest \
+      CS_NAMESPACE="$NS" KUBECTL=kubectl CS_DB_NAME=cfgtest CS_SECRETS_FROM_STDIN=1 \
       CS_KC_URL=https://auth.example.org/auth CS_KC_REALM=demo CS_IMAGE_OWNER=exampleowner CS_IMAGE_VERSION=0.2.0 \
       CS_UI_HOST=ui.example.org CS_API_HOST=api.example.org CS_EXPOSE_MODE="${MODE:-a}" CS_TLS_SECRET=configuration-tls \
       CS_NODE_IP=10.0.0.5 CS_LB_IP=10.0.0.9 CS_UI_PORT=8081 CS_API_PORT=8082 \
@@ -76,10 +76,14 @@ if [[ -n $REAL_OPENSSL ]]; then
   mkcert short 5 "DNS:ui.example.org,DNS:api.example.org"
   mkcert nohost 90 "DNS:ui.example.org"
   mkcert other 90 "DNS:ui.example.org,DNS:api.example.org"
+    mkcert cnonly 90 "DNS:api.example.org"
   cp "$T/good.crt" "$T/fullchain.pem"; cp "$T/good.key" "$T/privkey.pem"
+  MODE=a
 else
   printf 'FAKE-CERTIFICATE-PEM' > "$T/fullchain.pem"; printf 'FAKE-KEY' > "$T/privkey.pem"
+  MODE=b    # mode a needs a real certificate for the certificate check; without openssl the flows use mode b
 fi
+DEFMODE=$MODE
 
 # scan_leaks LABEL: the sentinel rule (see the header).
 scan_leaks() {
@@ -108,10 +112,11 @@ for f in "$HERE"/../configsvc.sh "$HERE"/../lib/*.sh "$HERE"/stubs/* "$HERE"/run
   if bash -n "$f" 2>/dev/null; then ok "bash -n $(basename "$f")"; else bad "bash -n $(basename "$f")"; fi
 done
 if grep -nE '(^|[^a-z_])set -[a-z]*x|set -o xtrace' "$HERE"/../configsvc.sh "$HERE"/../lib/*.sh | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' | grep -q .; then bad "no xtrace in the scripts"; else ok "no xtrace in the scripts"; fi
+for f in "$HERE"/../configsvc.sh "$HERE"/../lib/*.sh; do
+  if grep -qE '^set \+x' "$f"; then ok "set +x in $(basename "$f")"; else bad "set +x in $(basename "$f")"; fi
+done
 if grep -nE '\beval\b' "$HERE"/../configsvc.sh "$HERE"/../lib/*.sh >/dev/null; then bad "no eval in the scripts"; else ok "no eval in the scripts"; fi
 if grep -nE '(kc|kmut)[^#]*[[:space:]]apply[[:space:]]+-f|kubectl[^#]*apply[^#]*secret' "$HERE"/../lib/*.sh | grep -q .; then bad "secrets are never applied"; else ok "secrets are never applied"; fi
-# Public repository: no real names in tracked files of this folder.
-if grep -rniE 'botto\.|\.(com|net|de|io)/[a-z]+' "$HERE"/../README.md >/dev/null 2>&1 && false; then :; fi
 
 # ============================================================================================================
 section "Help for every subcommand"
@@ -151,7 +156,10 @@ check "secret configuration-db was created (create, not apply)" grep -q 'create 
 check "secret holds the typed password in the connection string" grep -q 'Username=configuration_api;Password=SENTINEL-PW-API-2' "$STUB_DIR/state/secret.$NS.configuration-db/ConnectionStrings__Configuration"
 check "connection string uses the cluster DNS name" grep -q 'Host=postgres.infra.svc.cluster.local;Port=5432;Database=cfgtest' "$STUB_DIR/state/secret.$NS.configuration-db/ConnectionStrings__Migrations"
 check "sync secret was created" test -f "$STUB_DIR/state/secret.$NS.configuration-keycloak-sync/KeycloakSync__ClientSecret"
-check "TLS secret was created" test -d "$STUB_DIR/state/secret.$NS.configuration-tls"
+if [[ $DEFMODE == a ]]; then check "TLS secret was created" test -d "$STUB_DIR/state/secret.$NS.configuration-tls"; else skip "TLS secret (no openssl here: the flow used mode b)"; fi
+check "verify started the three port-forwards" bash -c '[[ $(wc -l < "$0") -ge 3 ]]' "$STUB_DIR/log/pf.pids"
+check "no port-forward process is left after the run" bash -c 'n=0; while read -r p; do if kill -0 "$p" 2>/dev/null; then n=$((n+1)); fi; done < "$0"; [[ $n -eq 0 ]]' "$STUB_DIR/log/pf.pids"
+check "no stub sleep from the port-forwards is left" bash -c '! ps -ef 2>/dev/null | grep -F "sleep 60" | grep -v grep | grep -q .'
 check "admin user was discovered from POSTGRES_USER (app) and used" grep -q 'printenv POSTGRES_USER' "$STUB_DIR/log/argv.log"
 check "no secret was ever applied" bash -c "! grep -E 'apply' '$STUB_DIR/log/argv.log' | grep -i secret"
 check "part 1 apply used the label selector" grep -q 'notin' "$STUB_DIR/log/argv.log"
@@ -194,7 +202,7 @@ check "second run tested the logins with the Secret's passwords" grep -q 'login 
 sed -i 's/^configuration_retention|t$/configuration_retention|f/' "$STUB_DIR/state/roles"
 INPUT=""; EXTRA_ENV=(CS_DB_PW_MODE=g CS_RESET_PASSWORDS=y CS_EXISTING_PW_MODE=r)
 M1=$(wc -l < "$STUB_DIR/log/mutations.log")
-run_cs --yes database
+run_cs --yes --confirm reset database
 check "repair run: exit code 0" test "$RC" -eq 0
 check "repair run replaced the Secret (replace, not create)" bash -c "tail -n +$((M1+1)) '$STUB_DIR/log/mutations.log' | grep -q 'replace secret configuration-db'"
 check "after the Secret was replaced the API restart was done" grep -q 'rollout restart deployment/configuration-api' "$STUB_DIR/log/mutations.log"
@@ -204,7 +212,7 @@ scan_leaks "database re-run"
 # a login that fails stops the run before the Secret is written
 sed -i 's/^configuration_api|t$/configuration_api|f/' "$STUB_DIR/state/roles"
 EXTRA_ENV=(CS_DB_PW_MODE=g CS_RESET_PASSWORDS=y CS_EXISTING_PW_MODE=r STUB_FAIL_LOGIN=configuration_api)
-run_cs --yes database
+run_cs --yes --confirm reset database
 check "a failed login test fails the step" test "$RC" -ne 0
 check "failure message names the role" grep -q 'login FAILED: configuration_api' "$ERR"
 scan_leaks "failed login"
@@ -241,6 +249,20 @@ check "reset needs the typed word when other databases use the roles" bash -c "t
 check "the warning names the other database" grep -q 'firstdb' "$ERR"
 run_cs --yes --confirm reset database
 check "with the typed confirmation the reset goes ahead" grep -q 'ALTER ROLE configuration_api PASSWORD' "$STUB_DIR/log/mutations.log"
+setup_shared; rm -f "$STUB_DIR/state/other_users"; rm -rf "$STUB_DIR/state/secret.firstns.configuration-db"; INPUT=""; EXTRA_ENV=(CS_EXISTING_PW_MODE=r CS_DB_PW_MODE=g CS_RESET_PASSWORDS=y)
+run_cs --yes database
+check "reset needs the typed word even when no other database uses the roles" bash -c "test $RC -ne 0 && ! grep -q 'PASSWORD' '$STUB_DIR/log/mutations.log'"
+EXTRA_ENV=(CS_EXISTING_PW_MODE=r CS_DB_PW_MODE=g CS_RESET_PASSWORDS=y STUB_FAIL_OTHER=1)
+run_cs --yes database
+check "reset needs the typed word when the query for other databases fails (fails closed)" bash -c "test $RC -ne 0 && ! grep -q 'PASSWORD' '$STUB_DIR/log/mutations.log'"
+check "the failed query is reported" grep -q 'Could not check whether other databases' "$ERR"
+EXTRA_ENV=(CS_EXISTING_PW_MODE=r CS_DB_PW_MODE=g CS_RESET_PASSWORDS=y)
+run_cs --yes --confirm reset database
+check "with the typed word a reset goes ahead (no other database)" grep -q 'ALTER ROLE configuration_api PASSWORD' "$STUB_DIR/log/mutations.log"
+setup_shared; rm -rf "$STUB_DIR/state/secret.firstns.configuration-db"; INPUT=$'bad;pw-existing-1\nbad;pw-existing-2\nbad;pw-existing-3\n'; EXTRA_ENV=(CS_EXISTING_PW_MODE=t)
+run_cs --yes database
+check "typed existing passwords with a ; are refused and nothing is stored" bash -c "test $RC -ne 0 && [[ ! -d '$STUB_DIR/state/secret.$NS.configuration-db' ]]"
+check "the refusal says why" grep -q 'cannot put into a connection string' "$ERR"
 setup_shared; INPUT=$'SENTINEL-TYPED-OWNER\nSENTINEL-TYPED-API\nSENTINEL-TYPED-RET\n'; EXTRA_ENV=(CS_EXISTING_PW_MODE=t)
 run_cs --yes database
 check "typing the existing passwords: exit code 0 and Secret written" bash -c "test $RC -eq 0 && grep -q 'Password=SENTINEL-TYPED-API' '$STUB_DIR/state/secret.$NS.configuration-db/ConnectionStrings__Configuration'"
@@ -280,21 +302,26 @@ check "EOF at a hidden prompt fails" test "$RC" -ne 0
 scan_leaks "simulated failure (EOF at prompt)"
 
 # ============================================================================================================
-section "Private folder is removed on TERM"
-BASE_STATE; EXTRA_ENV=()
-( sleep 6 | env PATH="$T/bin:$PATH" CS_TMPBASE="$T/tmp" CS_POLL_INTERVAL=0 CS_NAMESPACE="$NS" KUBECTL=kubectl CS_DB_NAME=cfgtest \
-    CS_PG_NS=infra CS_PG_POD=postgres-0 CS_PG_SVC=postgres CS_PG_PORT=5432 CS_PG_ADMIN=app \
-    bash "$CS" --yes --answers "$T/answers.env" secrets > "$T/term.out" 2> "$T/term.err" ) &
-BGP=$!
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-  [[ -n $(find "$T/tmp" -mindepth 1 -maxdepth 1 -name 'configsvc.*' 2>/dev/null) ]] && break; sleep 0.25
+section "Private folder is removed on TERM and on HUP"
+for SIG in TERM HUP; do
+  BASE_STATE; EXTRA_ENV=()
+  ( sleep 6 | env PATH="$T/bin:$PATH" CS_TMPBASE="$T/tmp" CS_POLL_INTERVAL=0 CS_NAMESPACE="$NS" KUBECTL=kubectl CS_DB_NAME=cfgtest CS_SECRETS_FROM_STDIN=1 \
+      CS_PG_NS=infra CS_PG_POD=postgres-0 CS_PG_SVC=postgres CS_PG_PORT=5432 CS_PG_ADMIN=app \
+      bash "$CS" --yes --answers "$T/answers.env" secrets > "$T/term.out" 2> "$T/term.err" ) &
+  BGP=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    [[ -n $(find "$T/tmp" -mindepth 1 -maxdepth 1 -name 'configsvc.*' 2>/dev/null) ]] && break; sleep 0.25
+  done
+  HAD=$(find "$T/tmp" -mindepth 1 -maxdepth 1 -name 'configsvc.*' 2>/dev/null | head -1)
+  # pkill is not on every machine (not in Git Bash): find the process with ps
+  SPIDS=$(ps -ef 2>/dev/null | grep -F "configsvc.sh --yes --answers $T/answers.env secrets" | grep -v grep | awk -v me="$$" '$2 != me && $3 != me {print $2}')
+  # shellcheck disable=SC2086
+  [[ -z $SPIDS ]] || kill -"$SIG" $SPIDS 2>/dev/null
+  wait "$BGP" 2>/dev/null
+  sleep 0.5
+  if [[ -z $HAD ]]; then skip "$SIG cleanup (the private folder was not seen; timing)"
+  elif [[ -d $HAD ]]; then bad "private folder removed after $SIG"; else ok "private folder removed after $SIG"; fi
 done
-HAD=$(find "$T/tmp" -mindepth 1 -maxdepth 1 -name 'configsvc.*' 2>/dev/null | head -1)
-pkill -TERM -f "configsvc.sh --yes --answers $T/answers.env secrets" 2>/dev/null
-wait "$BGP" 2>/dev/null
-sleep 0.5
-if [[ -z $HAD ]]; then skip "TERM cleanup (the private folder was not seen; timing)"
-elif [[ -d $HAD ]]; then bad "private folder removed after TERM"; else ok "private folder removed after TERM"; fi
 
 # ============================================================================================================
 section "Dry run: every subcommand, nothing changes"
@@ -320,6 +347,22 @@ check "dry-run masks the secret file content" bash -c "! grep -q 'SENTINEL' '$T'
 scan_leaks "dry runs"
 
 # ============================================================================================================
+section "Dry run of everything on a clean namespace (the guide's 'look first' command)"
+reset_cluster; set_state; rm -rf "$OVL"; rm -f "$T/answers.env" "$STUB_DIR/log/mutations.log"
+INPUT=""; EXTRA_ENV=(CS_DB_PW_MODE=t CS_VERIFY_TOKEN=y CS_TOKEN_CLIENT_ID=demo-client CS_VERIFY_PUBLIC=n CS_RESET_PASSWORDS=y)
+run_cs --yes --dry-run all
+check "dry-run all on a clean namespace: exit code 0" test "$RC" -eq 0
+[[ $RC -eq 0 ]] || { sed 's/^/    | /' "$ERR" | tail -8; }
+check "dry-run all (clean): no state-changing call" bash -c "[[ ! -s '$STUB_DIR/log/mutations.log' ]]"
+check "dry-run all (clean): no overlay folder written" test ! -e "$OVL"
+check "dry-run all (clean): no answers file" test ! -e "$T/answers.env"
+check "dry-run all (clean): deploy says a real run needs the overlay" grep -q 'No overlay file yet' "$ERR"
+check "dry-run database says nothing was changed (not 'in place')" bash -c "grep -q 'nothing was changed' '$OUT' && ! grep -q 'are in place' '$OUT'"
+check "dry-run database names the password branch" grep -q 'a real run would set new ones' "$OUT"
+scan_leaks "dry run, clean namespace"
+EXTRA_ENV=()
+
+# ============================================================================================================
 section "Overlay for the three exposure modes (rendered with the real kubectl when available)"
 render() { "$REAL_KUBECTL" kustomize "$OVL" 2>"$T/render.err"; }
 for m in a b c; do
@@ -334,7 +377,9 @@ for m in a b c; do
        [[ $K == *"path: /spec/tls"* ]] && ok "mode b: tls block removed" || bad "mode b: tls removal" ;;
     c) [[ -f $OVL/exposure-lb.yaml ]] && ok "mode c: exposure-lb.yaml" || bad "mode c: exposure-lb.yaml"
        [[ $K == *"10.0.0.9/32"* && $K == *"10.0.0.5/32"* ]] && ok "mode c: ipBlock for load balancer and node" || bad "mode c: ipBlock"
-       [[ $OUT != "" ]] && grep -q 'upstream configuration_api { server 10.0.0.5:8082; }' "$OUT" && ok "mode c: nginx hint printed" || bad "mode c: nginx hint" ;;
+       [[ $OUT != "" ]] && grep -q 'upstream configuration_api { server 10.0.0.5:8082; }' "$OUT" && ok "mode c: nginx hint printed" || bad "mode c: nginx hint"
+       [[ $(grep -c '^  loadBalancerSourceRanges:' "$OVL/exposure-lb.yaml") -eq 2 && $(grep -c '"10.0.0.9/32"' "$OVL/exposure-lb.yaml") -eq 2 ]] && ok "mode c: both Services limited to the load balancer (loadBalancerSourceRanges)" || bad "mode c: loadBalancerSourceRanges"
+       grep -q 'plain http on EVERY address' "$OUT" && grep -q 'enablelb' "$OUT" && ok "mode c: the hint warns about open ports and names the node label" || bad "mode c: hint warning" ;;
   esac
   if [[ -z $REAL_KUBECTL ]]; then skip "mode $m: real kubectl kustomize not available"; continue; fi
   R=$(render) || { bad "mode $m: kubectl kustomize failed: $(head -3 "$T/render.err")"; continue; }
@@ -343,12 +388,13 @@ for m in a b c; do
     a) grep -q 'secretName: configuration-tls' <<<"$R" && grep -q 'router.entrypoints: websecure' <<<"$R" && grep -q 'api.example.org' <<<"$R" && ok "mode a: rendered ingress" || bad "mode a: rendered ingress" ;;
     b) ! grep -q 'secretName' <<<"$R" && grep -q 'router.entrypoints: web$' <<<"$R" && ok "mode b: rendered ingress, plain http" || bad "mode b: rendered ingress" ;;
     c) ! grep -q 'kind: Ingress' <<<"$R" && grep -q 'type: LoadBalancer' <<<"$R" && grep -q 'cidr: 10.0.0.9/32' <<<"$R" && grep -q 'cidr: 10.0.0.5/32' <<<"$R" && ok "mode c: no ingress, two LB services, policy rule" || bad "mode c: rendered objects"
-       [[ $(grep -c 'type: LoadBalancer' <<<"$R") -eq 2 ]] && ok "mode c: exactly two LoadBalancer services" || bad "mode c: two LB services" ;;
+       [[ $(grep -c 'type: LoadBalancer' <<<"$R") -eq 2 ]] && ok "mode c: exactly two LoadBalancer services" || bad "mode c: two LB services"
+       [[ $(grep -c '^  loadBalancerSourceRanges:' <<<"$R") -eq 2 ]] && ok "mode c: rendered loadBalancerSourceRanges on both Services" || bad "mode c: rendered source ranges" ;;
   esac
   grep -q "namespace: $NS" <<<"$R" && grep -q 'ghcr.io/exampleowner/botto-config-api:0.2.0' <<<"$R" && ok "mode $m: namespace and image in render" || bad "mode $m: namespace and image"
   grep -q 'ExternalSecret' <<<"$R" && bad "mode $m: ExternalSecrets removed" || ok "mode $m: ExternalSecrets removed"
 done
-MODE=a
+MODE=$DEFMODE
 section "Password fallback without python (psql variable over stdin, statement logging off)"
 (
   source "$HERE/../lib/database.sh"
@@ -359,44 +405,90 @@ section "Password fallback without python (psql variable over stdin, statement l
   set_role_password configuration_api "$T/plain.pw"
 ) 2>"$T/plain.err"
 if [[ -f $T/plain.sql ]] && grep -q "SET log_statement = 'none'" "$T/plain.sql" && grep -q "ALTER ROLE \"configuration_api\" PASSWORD :'pw'" "$T/plain.sql"    && [[ $(grep -n "SET log_statement" "$T/plain.sql" | cut -d: -f1) -lt $(grep -n 'set pw' "$T/plain.sql" | cut -d: -f1) ]]    && ! grep -q 'SENTINEL' "$T/plain.err"; then ok "fallback sends :'pw' after turning statement logging off"; else bad "fallback password SQL"; fi
+check "fallback also turns pg_stat_statements.track_utility off (when the module is loaded) before the password" bash -c "grep -q 'pg_stat_statements.track_utility = off' '$T/plain.sql' && [[ \$(grep -n 'track_utility = off' '$T/plain.sql' | cut -d: -f1) -lt \$(grep -n 'set pw' '$T/plain.sql' | cut -d: -f1) ]] && grep -q 'FROM pg_settings WHERE name = ' '$T/plain.sql'"
 rm -f "$T/plain.sql" "$T/plain.pw"
+# the SCRAM path sends the same logging-off lines first
+if find_py_test=$(PATH="$PATH" bash -c 'source "$0"; find_python' "$HERE/../lib/database.sh" 2>/dev/null); then
+  (
+    source "$HERE/../lib/database.sh"
+    DRYRUN=0
+    pg_admin() { cat > "$T/scram.sql"; }
+    printf 'SENTINEL-SCRAM-PW-88' > "$T/scram.pw"
+    set_role_password configuration_api "$T/scram.pw"
+  ) 2>"$T/scram.err"
+  if [[ -f $T/scram.sql ]] && [[ $(grep -n "SET log_statement" "$T/scram.sql" | cut -d: -f1) -lt $(grep -n 'ALTER ROLE' "$T/scram.sql" | cut -d: -f1) ]] && grep -q "SET log_min_error_statement = 'panic'" "$T/scram.sql" && grep -q 'track_utility' "$T/scram.sql" && ! grep -q 'SENTINEL' "$T/scram.sql" "$T/scram.err"; then ok "SCRAM path: logging is turned off before the verifier is sent (and the clear password is not sent)"; else bad "SCRAM path prelude"; fi
+  rm -f "$T/scram.sql" "$T/scram.pw" "$T/scram.err"
+else skip "SCRAM path prelude (no python 3 here)"; fi
+# an admin that is not a superuser: the first SET fails, psql stops (ON_ERROR_STOP), so \set pw is never reached
+rm -f "$T/nosuper.seen"
+( source "$HERE/../lib/database.sh"; DRYRUN=0
+  find_python() { return 1; }
+  pg_admin() { local l; while IFS= read -r l; do printf '%s\n' "$l" >> "$T/nosuper.seen"; case $l in "SET log_statement"*) echo "ERROR: permission denied to set parameter" >&2; return 1 ;; esac; done; }
+  printf 'SENTINEL-NOSUPER-PW-99' > "$T/nosuper.pw"
+  set_role_password configuration_api "$T/nosuper.pw" ) >/dev/null 2>"$T/nosuper.err"
+NSRC=$?
+check "non-superuser admin: the password step fails" test "$NSRC" -ne 0
+check "non-superuser admin: psql stopped before \\set pw" bash -c "[[ -s '$T/nosuper.seen' ]] && ! grep -q 'set pw' '$T/nosuper.seen' && ! grep -q 'SENTINEL' '$T/nosuper.seen' '$T/nosuper.err'"
+check "non-superuser admin: the message names the cause" grep -q 'need a superuser admin' "$T/nosuper.err"
+rm -f "$T/nosuper.seen" "$T/nosuper.pw" "$T/nosuper.err"
+# python 2 (no -I) is skipped
+mkdir -p "$T/fakepy"; printf '#!/bin/sh\nexit 2\n' > "$T/fakepy/python3"; cp "$T/fakepy/python3" "$T/fakepy/python"; chmod +x "$T/fakepy/python3" "$T/fakepy/python"
+check "a python without -I (python 2) is not used: the fallback is chosen" bash -c 'PATH="$1:$PATH"; source "$2"; ! find_python' _ "$T/fakepy" "$HERE/../lib/database.sh"
 section "Image version lookup (anonymous GHCR token, tags list)"
 BASE_STATE; INPUT=""; EXTRA_ENV=(CS_IMAGE_VERSION=); rm -f "$T/answers.env"
 run_cs --yes overlay
 check "latest tag 0.10.1 chosen (version sort, not 0.2.0 or latest)" grep -q 'newTag: "0.10.1"' "$OVL/kustomization.yaml"
 check "anonymous token went in a header file, not argv" bash -c "! grep -q ANONTOKEN '$STUB_DIR/log/argv.log' && grep -q -- '-H @' '$STUB_DIR/log/argv.log'"
+check "tag list asks for up to 1000 tags (?n=1000)" grep -Eq 'tags/list.?\?n=1000' "$STUB_DIR/log/argv.log"
 scan_leaks "image lookup"
 EXTRA_ENV=()
 
 # ============================================================================================================
 section "Exposure mode a creates the TLS Secret without printing the key"
+if [[ -z $REAL_OPENSSL ]]; then
+  skip "expose mode a and the TLS file checks (no real openssl on this machine; the other exposure tests ran in mode b)"
+  BASE_STATE; INPUT=""; MODE=c; run_cs --yes overlay; run_cs --yes expose
+  check "expose c: nginx hint" grep -q 'server 10.0.0.5:8081' "$OUT"
+  MODE=$DEFMODE
+else
 BASE_STATE; INPUT=""; MODE=a
 run_cs --yes overlay; run_cs --yes expose
 check "expose a: exit code 0" test "$RC" -eq 0
 check "tls secret created from the file paths" grep -q 'create secret tls configuration-tls' "$STUB_DIR/log/mutations.log"
 check "tls key content is in the cluster state only" grep -q 'PRIVATE KEY' "$STUB_DIR/state/secret.$NS.configuration-tls/tls.key"
 check "certificate check printed 'key matches'" grep -q 'key matches the certificate: yes' "$OUT"
-if [[ -n $REAL_OPENSSL ]]; then
-  tlscase() { # tlscase LABEL CERT KEY WANT(0|1) [ENV]
-    BASE_STATE; INPUT=""; MODE=a; EXTRA_ENV=(CS_TLS_CERT="$T/$2" CS_TLS_KEY="$T/$3")
-    run_cs --yes overlay; run_cs --yes expose
-    if [[ $4 == 0 ]]; then check "TLS $1: accepted" test "$RC" -eq 0
-    else check "TLS $1: refused, no Secret created" bash -c "test $RC -ne 0 && ! grep -q 'create secret tls' '$STUB_DIR/log/mutations.log'"; fi
-  }
-  tlscase "wildcard certificate" wild.crt wild.key 0
-  tlscase "certificate that expires in 5 days (warns)" short.crt short.key 0
-  check "TLS short: warning about under 14 days" grep -q 'expires in under 14 days' "$ERR"
-  tlscase "certificate missing the API host" nohost.crt nohost.key 1
-  check "TLS nohost: message names the host" grep -q 'does not cover the host api.example.org' "$ERR"
-  tlscase "key of another certificate" good.crt other.key 1
-  check "TLS mismatch: message" grep -q 'does not belong to the certificate' "$ERR"
-  scan_leaks "TLS checks"
-  EXTRA_ENV=()
-else skip "TLS file checks (no openssl)"; fi
+check "expose a: the Traefik timeout note is printed" grep -q 'problem 12' "$OUT"
+tlscase() { # tlscase LABEL CERT KEY WANT(0|1)
+  BASE_STATE; INPUT=""; MODE=a; EXTRA_ENV=(CS_TLS_CERT="$T/$2" CS_TLS_KEY="$T/$3")
+  run_cs --yes overlay; run_cs --yes expose
+  if [[ $4 == 0 ]]; then check "TLS $1: accepted" test "$RC" -eq 0
+  else check "TLS $1: refused, no Secret created" bash -c "test $RC -ne 0 && ! grep -q 'create secret tls' '$STUB_DIR/log/mutations.log'"; fi
+}
+tlscase "wildcard certificate" wild.crt wild.key 0
+tlscase "certificate that expires in 5 days (warns)" short.crt short.key 0
+check "TLS short: warning about under 14 days" grep -q 'expires in under 14 days' "$ERR"
+tlscase "certificate missing the API host" nohost.crt nohost.key 1
+check "TLS nohost: message names the host" grep -q 'does not cover the host api.example.org' "$ERR"
+tlscase "key of another certificate" good.crt other.key 1
+check "TLS mismatch: message" grep -q 'does not belong to the certificate' "$ERR"
+tlscase "host named only in the subject CN, not in the alternative names" cnonly.crt cnonly.key 1
+check "TLS CN only: the host is not accepted" grep -q 'does not cover the host ui.example.org' "$ERR"
+# a passphrase-protected key fails fast (no prompt), and the overlay is not written before the check passes
+( cd "$T" && MSYS_NO_PATHCONV=1 "$REAL_OPENSSL" pkcs8 -topk8 -v2 aes256 -in good.key -out enc.key -passout pass:test-only-pass >/dev/null 2>&1 )
+if [[ -s $T/enc.key ]]; then
+  tlscase "passphrase-protected key" good.crt enc.key 1
+  check "TLS encrypted key: the message mentions the passphrase" grep -q 'passphrase' "$ERR"
+else skip "TLS passphrase-protected key (could not make one)"; fi
+BASE_STATE; INPUT=""; MODE=a; rm -rf "$OVL"; EXTRA_ENV=(CS_TLS_CERT="$T/nohost.crt" CS_TLS_KEY="$T/nohost.key")
+run_cs --yes expose
+check "a failed certificate check writes no overlay" bash -c "test $RC -ne 0 && [[ ! -e '$OVL/kustomization.yaml' ]]"
+scan_leaks "TLS checks"
+EXTRA_ENV=()
 scan_leaks "expose mode a"
 MODE=c; run_cs --yes expose
 check "expose c: nginx hint" grep -q 'server 10.0.0.5:8081' "$OUT"
-MODE=a
+MODE=$DEFMODE
+fi
 
 # ============================================================================================================
 section "Teardown needs the typed name"
@@ -405,6 +497,7 @@ wrong-name
 '
 run_cs teardown
 check "wrong namespace name aborts" test "$RC" -ne 0
+check "the namespace confirmation names the kube context" grep -q "context 'test-context'" "$ERR"
 check "nothing was deleted after a wrong name" bash -c "! grep -q 'delete' '$STUB_DIR/log/mutations.log' 2>/dev/null"
 INPUT=""; run_cs --yes teardown
 check "--yes alone does not confirm a deletion" test "$RC" -ne 0
@@ -413,10 +506,11 @@ BASE_STATE; EXTRA_ENV=(CS_DROP_DB=y CS_DB_NAME=cfgtest); printf 'configuration_o
 INPUT=$'\n'"$NS"$'\n\n\n\n\n\nothername\n\n'
 run_cs teardown
 check "typed database name differing from the saved one is refused by default" bash -c "test $RC -ne 0 && ! grep -q 'DROP DATABASE' '$STUB_DIR/log/mutations.log'"
-INPUT=$'\n'"$NS"$'\n\n\n\n\n\ncfgtest\ncfgtest\ncfgtest\n'
+INPUT=$'\n'"$NS"$'\n\n\n\n\n\ncfgtest\ncfgtest\ndrop-roles\n'
 BASE_STATE; printf 'configuration_owner|t\nconfiguration_api|t\nconfiguration_retention|t\n' > "$STUB_DIR/state/roles"; echo configuration_owner > "$STUB_DIR/state/db_owner"
 run_cs teardown
 check "typing the database name (no default) drops it" grep -q 'sql DROP DATABASE' "$STUB_DIR/log/mutations.log"
+check "typing drop-roles drops the roles" bash -c "grep -c 'DROP ROLE' '$STUB_DIR/log/mutations.log' | grep -q 3"
 INPUT=$'
 '"$NS"$'
 n
@@ -442,8 +536,66 @@ configuration_api|t
 configuration_retention|t
 ' > "$STUB_DIR/state/roles"; echo configuration_owner > "$STUB_DIR/state/db_owner"
 run_cs --yes --confirm "$NS" --confirm cfgtest teardown
-check "unused roles are dropped" bash -c "grep -c 'DROP ROLE' '$STUB_DIR/log/mutations.log' | grep -q 3"
+check "the database name does not confirm the roles (drop-roles is a separate word)" bash -c "test $RC -eq 0 && grep -q 'sql DROP DATABASE' '$STUB_DIR/log/mutations.log' && ! grep -q 'DROP ROLE' '$STUB_DIR/log/mutations.log'"
+BASE_STATE; printf 'configuration_owner|t\nconfiguration_api|t\nconfiguration_retention|t\n' > "$STUB_DIR/state/roles"; echo configuration_owner > "$STUB_DIR/state/db_owner"
+run_cs --yes --confirm "$NS" --confirm cfgtest --confirm drop-roles teardown
+check "unused roles are dropped with drop-roles" bash -c "grep -c 'DROP ROLE' '$STUB_DIR/log/mutations.log' | grep -q 3"
+check "the three DROP ROLE lines run in one transaction" bash -c "f=\$(grep -l 'DROP ROLE' '$STUB_DIR'/log/stdin.* | head -1); [[ -n \$f ]] && [[ \$(grep -n -x 'BEGIN;' \"\$f\" | cut -d: -f1) -lt \$(grep -n 'DROP ROLE' \"\$f\" | head -1 | cut -d: -f1) ]] && [[ \$(grep -n -x 'COMMIT;' \"\$f\" | cut -d: -f1) -gt \$(grep -n 'DROP ROLE' \"\$f\" | tail -1 | cut -d: -f1) ]]"
+check "other-database query covers database-level grants (shared dependencies)" grep -q "s.dbid = 0 AND s.classid = 'pg_database'::regclass" "$HERE/../lib/database.sh"
+# a database that configuration_owner does not own: refused, unless the second word is given
+BASE_STATE; printf 'configuration_owner|t\nconfiguration_api|t\nconfiguration_retention|t\n' > "$STUB_DIR/state/roles"; echo someone_else > "$STUB_DIR/state/db_owner"
+run_cs --yes --confirm "$NS" --confirm cfgtest --confirm drop-roles teardown
+check "a database owned by someone else is not dropped without drop-foreign-db" bash -c "test $RC -ne 0 && ! grep -q 'DROP DATABASE' '$STUB_DIR/log/mutations.log' && grep -q 'owned by .someone_else' '$ERR'"
+BASE_STATE; printf 'configuration_owner|t\nconfiguration_api|t\nconfiguration_retention|t\n' > "$STUB_DIR/state/roles"; echo someone_else > "$STUB_DIR/state/db_owner"
+run_cs --yes --confirm "$NS" --confirm cfgtest --confirm drop-foreign-db teardown
+check "with drop-foreign-db the foreign database is dropped" grep -q 'sql DROP DATABASE' "$STUB_DIR/log/mutations.log"
+# the database name is checked on every path
+BASE_STATE; EXTRA_ENV=(CS_DROP_DB=y CS_DB_NAME='x;drop'); INPUT=""
+run_cs --yes --confirm "$NS" --confirm 'x;drop' teardown
+check "teardown with --yes refuses an invalid database name" bash -c "test $RC -ne 0 && ! grep -q 'DROP DATABASE' '$STUB_DIR/log/mutations.log'"
+EXTRA_ENV=(CS_DROP_DB=y)
 scan_leaks "teardown"
+
+# ============================================================================================================
+section "Verify: leftover pods, plain http token test, the Keycloak check pod"
+BASE_STATE; INPUT=$'SENTINEL-HTTP-CLIENT-SECRET\n'
+EXTRA_ENV=(CS_KC_URL=http://auth.example.org/auth CS_VERIFY_TOKEN=y CS_TOKEN_CLIENT_ID=demo-client CS_VERIFY_PUBLIC=n)
+run_cs --yes verify
+check "token test over plain http is skipped unless confirmed" bash -c "test $RC -eq 0 && ! grep -q 'openid-connect/token' '$STUB_DIR/log/argv.log' && grep -q 'Token test skipped' '$ERR'"
+EXTRA_ENV=(CS_KC_URL=http://auth.example.org/auth CS_VERIFY_TOKEN=y CS_TOKEN_CLIENT_ID=demo-client CS_VERIFY_PUBLIC=n CS_TOKEN_OVER_HTTP=y); INPUT=$'SENTINEL-HTTP-CLIENT-SECRET\n'
+run_cs --yes verify
+check "with explicit confirmation the plain http token test runs" grep -q 'Token request: HTTP 200' "$OUT"
+scan_leaks "token test over http"
+check "Keycloak check pod: has a start timeout" grep -q -- '--pod-running-timeout=60s' "$STUB_DIR/log/argv.log"
+check "Keycloak check pod: deleted afterwards (ignore-not-found)" grep -q 'delete pod cs-kc-check-[0-9]* --ignore-not-found' "$STUB_DIR/log/argv.log"
+EXTRA_ENV=(CS_VERIFY_TOKEN=n CS_VERIFY_PUBLIC=n); INPUT=""
+run_cs --yes --dry-run verify
+check "dry run: the pod name in 'run' and 'delete' is the same and has the process id" bash -c "[[ \$(grep -o 'cs-kc-check-[0-9]*' '$OUT' | sort -u | wc -l) -eq 1 ]] && grep -q 'run cs-kc-check-[0-9]' '$OUT'"
+EXTRA_ENV=()
+
+# ============================================================================================================
+section "Secret input: terminal, or stdin only when asked for"
+mkdir -p "$T/unit.sec"; chmod 700 "$T/unit.sec"
+( source "$HERE/../lib/common.sh"; DRYRUN=0; SECDIR="$T/unit.sec"; CS_TTY="$T/nonexistent.tty"; unset CS_SECRETS_FROM_STDIN
+  printf 'SENTINEL-PIPED-SECRET\n' | read_secret_file "$T/unit.sec/a" "Prompt" ) >/dev/null 2>"$T/unit.err"
+check "secrets on a pipe are refused without CS_SECRETS_FROM_STDIN=1 and without a terminal" bash -c "[[ ! -e '$T/unit.sec/a' ]] && grep -q 'CS_SECRETS_FROM_STDIN=1' '$T/unit.err' && ! grep -q SENTINEL '$T/unit.err'"
+( source "$HERE/../lib/common.sh"; DRYRUN=0; SECDIR="$T/unit.sec"; CS_TTY="$T/nonexistent.tty"; CS_SECRETS_FROM_STDIN=1
+  printf 'SENTINEL-PIPED-SECRET\n' | read_secret_file "$T/unit.sec/b" "Prompt" ) >/dev/null 2>&1
+check "with CS_SECRETS_FROM_STDIN=1 a secret is read from stdin" bash -c "[[ \$(cat '$T/unit.sec/b') == SENTINEL-PIPED-SECRET ]]"
+printf 'SENTINEL-FROM-TTY\n' > "$T/fake.tty"
+( source "$HERE/../lib/common.sh"; DRYRUN=0; SECDIR="$T/unit.sec"; CS_TTY="$T/fake.tty"; unset CS_SECRETS_FROM_STDIN
+  printf 'SENTINEL-IGNORED-STDIN\n' | read_secret_file "$T/unit.sec/c" "Prompt" ) >/dev/null 2>&1
+check "without the switch the secret is read from the terminal device, not from stdin" bash -c "[[ \$(cat '$T/unit.sec/c') == SENTINEL-FROM-TTY ]]"
+rm -rf "$T/unit.sec" "$T/fake.tty" "$T/unit.err"
+
+section "Private folder: /dev/shm that cannot be used falls back to the temp folder"
+mkdir -p "$T/fakeshm" "$T/tmp2"
+SECOUT=$( ( source "$HERE/../lib/common.sh"; unset CS_TMPBASE; CS_SHM_DIR="$T/fakeshm"; TMPDIR="$T/tmp2"
+  mktemp() { if [[ ${2:-} == "$T/fakeshm"/* ]]; then return 1; fi; command mktemp "$@"; }
+  init_secdir 2>"$T/shm.err"; printf '%s|%s' "$SECDIR" "$SECDIR_IN_MEMORY" ) )
+check "mktemp failing in the shm folder: the private folder is made in TMPDIR" bash -c "[[ '$SECOUT' == '$T/tmp2/configsvc.'*'|0' ]]"
+check "the warning says the folder is not memory" grep -q 'not memory' "$T/shm.err"
+rm -rf "$T/fakeshm" "$T/tmp2" "$T/shm.err"
 
 # ============================================================================================================
 section "Input validation"
@@ -454,11 +606,17 @@ run_cs --yes overlay; EXTRA_ENV=(CS_UI_HOST=bad_host.example.org); run_cs --yes 
 check "invalid host name refused" test "$RC" -ne 0
 EXTRA_ENV=(CS_DB_NAME='x;drop'); run_cs --yes database
 check "invalid database name refused" test "$RC" -ne 0
+for kv in CS_POLL_INTERVAL=abc CS_MIGRATE_TIMEOUT='1;2' CS_ROLLOUT_TIMEOUT=x CS_INGRESS_NS=Bad_NS CS_PG_CONTAINER='a b'; do
+  EXTRA_ENV=("$kv"); run_cs --yes namespace
+  check "env-only value refused: ${kv%%=*}" test "$RC" -ne 0
+done
+EXTRA_ENV=(CS_ROLLOUT_TIMEOUT=300s CS_MIGRATE_TIMEOUT=300 CS_INGRESS_NS=kube-system); run_cs --yes namespace
+check "valid env-only values accepted (300s, 300, a namespace name)" test "$RC" -eq 0
 EXTRA_ENV=(); MODE=c; EXTRA_ENV=(CS_LB_IP=10.0.0.999); run_cs --yes overlay
 check "invalid IP refused" test "$RC" -ne 0
 EXTRA_ENV=(CS_UI_PORT=8082 CS_API_PORT=8082); run_cs --yes overlay
 check "equal ports refused" test "$RC" -ne 0
-MODE=a; EXTRA_ENV=()
+MODE=$DEFMODE; EXTRA_ENV=()
 
 # ============================================================================================================
 section "Summary"

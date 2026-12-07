@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+set +x    # never trace (also when this file is sourced alone)
 # preflight, namespace, PostgreSQL discovery. Sourced by configsvc.sh.
 
 PG_EXEC_EXTRA=()   # extra kubectl exec arguments: -c <container>, when the postgres pod has several
@@ -21,7 +22,7 @@ discover_pg() {
     say "No StatefulSet with 'postgres' in its name was found. You will be asked for the details."
   fi
   ask CS_PG_NS "Namespace of PostgreSQL" "$first_ns" valid_dns1123
-  ask CS_PG_POD "Pod to run psql in (the pod name, for example <statefulset>-0)" "$first_pod" valid_dns1123
+  ask CS_PG_POD "Pod to run psql in (the pod name, for example postgres-0)" "$first_pod" valid_dns1123
   svc=$(kc -n "$CS_PG_NS" get svc --no-headers -o custom-columns='NAME:.metadata.name,IP:.spec.clusterIP,PORT:.spec.ports[0].port' 2>/dev/null \
           | awk 'tolower($1) ~ /postgres/ && $2 != "None" {print $1, $3; exit}' || true)
   if [[ -n $svc ]]; then port=${svc#* }; svc=${svc%% *}; fi
@@ -53,7 +54,7 @@ cmd_preflight() {
     command -v "$t" >/dev/null 2>&1 && say "tool ok:      $t" || { warn "tool missing: $t"; miss=1; }
   done
   command -v openssl >/dev/null 2>&1 && say "tool ok:      openssl" || say "tool absent:  openssl (the script falls back to /dev/urandom)"
-  if command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1; then say "tool ok:      python (passwords are sent to PostgreSQL as SCRAM hashes)"
+  if find_python >/dev/null; then say "tool ok:      python (passwords are sent to PostgreSQL as SCRAM hashes)"
   else warn "python is absent: passwords will be sent as text over stdin (see README, 'Setting passwords')."; fi
   (( miss == 0 )) || die "Install the missing tools and run preflight again."
   need_kubectl_cluster

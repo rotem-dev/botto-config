@@ -59,6 +59,12 @@ was not run. See section 10.
 
 For b and c, the nginx example is in section 7. Mode c adds a NetworkPolicy rule for the load balancer (see section 6, problem 1).
 
+**Mode c: read this before you choose it (Not tested).** The two node ports speak **plain http on every address of the node**, not only for the load balancer. The two `LoadBalancer`
+Services carry `loadBalancerSourceRanges` for the load balancer IP/32, but you must **also close the two ports with a firewall** for everyone else. The UI has **no NetworkPolicy**. The NetworkPolicy rule for the API
+is a second layer (defense in depth). Optional: label the node(s) that should open the ports with `kubectl label node NODE_NAME svccontroller.k3s.cattle.io/enablelb=true` (replace the whole word NODE_NAME with the node name; once one node has the label, ServiceLB runs only on labelled nodes).
+
+**Modes a and b: Traefik v3 may cut the change stream every 60 seconds (Not tested).** Recent k3s versions ship Traefik v3, whose entrypoint read timeout defaults to 60 seconds. Applications poll every 5 seconds, so nothing breaks. An optional fix is in section 6, problem 12.
+
 **Decision 2: where PostgreSQL is.** The scripts find it (StatefulSets with `postgres` in the name) and ask you to confirm: namespace, pod, service, port and admin user.
 
 **Decision 3: the namespace and database names.** Defaults: namespace `configuration`, database `configuration`. The three database role names are **fixed**
@@ -92,15 +98,19 @@ Use the tag of the version you deploy for a stable copy: `git checkout v0.3.0` (
 
 ### Step 2.2. Look first: a dry run of everything
 
+**Where:** the same host as step 2.1, in the repository folder.
+
 ```bash
 bash deploy/scripts/configsvc.sh --dry-run all
 ```
 **You should see:** every state-changing command printed as `[dry-run] ...`, secrets as `***`. Nothing changes. (Read-only discovery still runs: `kubectl get`, `SELECT` queries, the image tag lookup at `ghcr.io`.)
-It asks for the namespace first. Answer the questions as for the real run; answers are **not** saved in a dry run.
+It asks for the namespace first. Answer the questions as for the real run; answers are **not** saved in a dry run. On a first install the overlay file does not exist yet: the `overlay` step prints what it would write, and `deploy` warns that a real run needs it. That is normal.
 
 **If not:** `bash 4 or newer is needed`: use a newer bash. `kubectl cannot reach the cluster`: try `--kubectl "sudo kubectl"`. Any other error names the missing tool or value.
 
 ### Step 2.3. Run the steps in order
+
+**Where:** the same host, in the repository folder. Each step needs the one before it.
 
 Run `bash deploy/scripts/configsvc.sh all` to do everything with a question before each step, or run each subcommand alone (and repeat any of them).
 Add `-n NAME` to name the namespace on the command line (Example: `-n configuration`).
@@ -108,18 +118,20 @@ Add `-n NAME` to name the namespace on the command line (Example: `-n configurat
 | Step | Command | What you should see | If not |
 |---|---|---|---|
 | 1 | `bash deploy/scripts/configsvc.sh preflight` | tools ok; the cluster context, nodes, k3s version, Traefik, storage class. You type `yes` to confirm this is the right cluster. Then the PostgreSQL it found (namespace, pod, service, port, admin user) for you to confirm | Wrong cluster: type `no` and fix `kubectl config`. PostgreSQL not found: you type the values by hand. Admin user wrong (`role "..." does not exist`): see section 6, problem 5 |
-| 2 | `bash deploy/scripts/configsvc.sh namespace` | `namespace/NAMESPACE created` (or "exists"). The script sets no labels; the manual path (section 5.1) adds a pod security label that only warns | `Forbidden`: your account may not create namespaces |
+| 2 | `bash deploy/scripts/configsvc.sh namespace` | `namespace/NAMESPACE created` (or "exists"). The script sets the labels `pod-security.kubernetes.io/warn=restricted` and `audit=restricted` (they only warn and audit; nothing is blocked; the manual path, section 5.1, sets the same two) | `Forbidden`: your account may not create namespaces |
 | 3 | `bash deploy/scripts/configsvc.sh database` | the roles, the database, grants and `citext` in place; passwords: type `g` (random, kept only in the Secret) or `t` (typed, hidden, twice); then `has_password=t for all three roles` and `login ok` for each role through the cluster DNS name | `has_password` is `f`, or a login fails: section 6, problem 6. PostgreSQL older than 15: stop, upgrade it |
 | 4 | `bash deploy/scripts/configsvc.sh secrets` | `configuration-db` exists (made in step 3). It asks for the registry-sync client secret (hidden) and stores `configuration-keycloak-sync` | `Replace ...?` questions: answer `n` to keep what is there |
 | 5 | `bash deploy/scripts/configsvc.sh overlay` | questions: Keycloak address, realm, client ids, image owner and version (the latest release tag is looked up for you), host names, mode a, b or c. Then the private overlay is written to `deploy/k8s/overlays/local-NAMESPACE/` and rendered (kinds, names, images, hosts). A Keycloak check from inside the cluster should say `answered 200`. It prints the Keycloak client settings (section 3) | `Keycloak did not answer 200`: section 6, problem 9. Version not found: type it (the release tag without `v`) |
 | 6 | `bash deploy/scripts/configsvc.sh deploy` | the old migrate Job deleted, part 1 applied, the migrate Job log (`Migration job finished: N migration(s) applied.`), then the rest applied, the rollouts done, and the first registry sync log (`Registry sync finished: ran=True succeeded=True ...`) | Migrate Job failed: section 6, problem 7. `ImagePullBackOff`: the package is not Public, or the tag does not exist (`kubectl -n NAMESPACE describe pod`) |
-| 7 | `bash deploy/scripts/configsvc.sh expose` | mode a: a TLS Secret made from your certificate and key **files** (the key is never printed); mode b: plain http Ingress; mode c: two LoadBalancer Services, the NetworkPolicy rule, and an nginx hint. Then Ingresses and Services are listed | `no such file`: check the two file paths. `private key does not match the public key`: wrong pair (section 5.6) |
+| 7 | `bash deploy/scripts/configsvc.sh expose` | mode a: a TLS Secret made from your certificate and key **files** (the key is never printed); mode b: plain http Ingress; mode c: two LoadBalancer Services, the NetworkPolicy rule, and an nginx hint. Then Ingresses and Services are listed | `no such file`: check the two file paths. The certificate check names the problem: a host not covered by the certificate, a date, or a key that does not belong to it (section 5.6 has the same checks by hand) |
 | 8 | `bash deploy/scripts/configsvc.sh verify` | pods listed, `/health/live` 200, `/health/ready` 200, the UI health page 200, and "API answers 401 without a token". Optional: the same on the public address, and a token test with a client id and secret (only status codes are shown: 200 or 403 = token accepted, 401 = issuer or audience wrong) | 000 on the public address: DNS, the load balancer or the NetworkPolicy: section 6, problems 1 and 2 |
 
-(NAMESPACE means the namespace you chose.) Mode a: check the certificate **before** step 7 with the three `openssl` lines of section 5.6 (both host names listed, date in the future, the two hashes equal). The script does not check these; `kubectl` itself refuses a key that does not match (`private key does not match the public key`).
+(NAMESPACE means the namespace you chose.) Mode a: step 7 checks the certificate **before** it writes the overlay or makes the Secret (both host names covered by the alternative names, a wildcard counts; not expired, a warning under 14 days; the key belongs to the certificate; a key with a passphrase is refused). It prints no key material. The three `openssl` lines of section 5.6 are the same checks by hand.
 Renewal (every 90 days with Let's Encrypt): check the new files the same way, then run `expose` again with the new file paths; it replaces the Secret (with `replace`, never `apply`).
 
 ### Step 2.4. Sign in
+
+**Where:** a browser on your PC.
 
 Open `https://config-ui.example.org` (your UI name) in a browser. You should be sent to Keycloak, sign in as a user with the `platform-admin` role, and come back to the Settings page with the environment band at the top.
 
@@ -127,7 +139,11 @@ Open `https://config-ui.example.org` (your UI name) in a browser. You should be 
 
 ### Step 2.5. Check the sample, if you like
 
+**Where:** a PC that can reach the API address (the sample is a .NET program; the client manual says what it needs).
+
 The client sample reads two keys for a pair. Follow the "quick start" of the [manuals page](README.md) and the [client manual](client-manual.md) (section 16 lists the error words).
+
+**If not:** `401` or `403` from the API: section 6, problem 9. A key that is not found: the pair, the application or the key name is spelled differently (the client manual, section 16, lists the error words).
 
 ---
 
@@ -183,7 +199,7 @@ would break the first install). It offers three choices (`CS_EXISTING_PW_MODE`):
 - **c (default, recommended): copy the passwords** from the first install's Secret. The script lists the namespaces that have one, asks which to use, writes the new Secret with the new database name,
   and tests the three logins. The passwords are not shown. (**Not tested** on a real cluster.)
 - **t: type the existing passwords** (hidden). Use it if you know them.
-- **r: reset.** The script names the other databases that use the roles and needs the typed word `reset`. The first install then fails to connect until its Secret is updated. Not recommended.
+- **r: reset.** The script **always** needs the typed word `reset` and names the other databases that use the roles when it finds some. The first install then fails to connect until its Secret is updated. Not recommended.
 - Or use a separate PostgreSQL server for the trial (then nothing is shared).
 
 ### Run it
@@ -201,10 +217,10 @@ The trial uses its own answers file automatically (`.answers.configuration-trial
 bash deploy/scripts/configsvc.sh -n configuration-trial teardown
 ```
 What it deletes, and what it asks:
-1. **The namespace** `configuration-trial` with all its workloads and Secrets. You type the namespace name.
+1. **The namespace** `configuration-trial` with all its workloads and Secrets. You type the namespace name; the text shows the kube context, so check that it is the cluster you mean.
 2. Then "Also drop the database and the three roles?" (default no). If yes:
-   - **The database.** You type the database name. **Type `configuration_trial`, never `configuration`.** (The default shown is the one from the trial's answers file, but read it.)
-   - **The roles** are dropped **only if no other database uses them.** It checks every other database for ownership, grants and objects of those roles. Your first database uses them, so the script says "The roles are NOT dropped" and lists it. This is what you want.
+   - **The database.** You type the database name. There is **no default**. **Type `configuration_trial`, never `configuration`.** A database that `configuration_owner` does not own needs a second typed word, `drop-foreign-db`.
+   - **The roles** are dropped **only if no other database uses them**, and only after you type `drop-roles`. It checks every other database for ownership, grants (also grants on the database itself) and objects of those roles. Your first database uses them, so the script says "The roles are NOT dropped" and lists it. This is what you want.
 3. Not touched: the overlay folder `deploy/k8s/overlays/local-configuration-trial/` and the answers file. Delete them by hand if you like (`rm -r` the folder, `rm` the file).
 4. Also remove the trial's Keycloak redirect URIs, DNS records and nginx server blocks by hand.
 
@@ -223,7 +239,7 @@ kubectl config current-context && kubectl get nodes -o wide     # the right clus
 kubectl get statefulset -A | grep -i postgres                    # where is PostgreSQL?
 kubectl -n postgres-ns get pod postgres-0 -o jsonpath='{.spec.containers[*].env[?(@.name=="POSTGRES_USER")].value}'; echo   # admin user (a name, not a secret)
 kubectl create namespace configuration
-kubectl label namespace configuration pod-security.kubernetes.io/warn=restricted
+kubectl label namespace configuration pod-security.kubernetes.io/warn=restricted pod-security.kubernetes.io/audit=restricted
 ```
 **You should see** the cluster you expect, the PostgreSQL pod, its admin user, and `namespace/configuration created`. **If not:** `role "postgres" does not exist` later means you used the wrong admin user: use the one printed here.
 
@@ -322,6 +338,8 @@ The tables must exist before the API starts, so the first apply leaves out the A
 
 ### 5.7 Verify
 
+**Where:** the host that has `kubectl` for the cluster. Use two terminals (the port-forward keeps running in the first).
+
 ```bash
 kubectl -n configuration port-forward deploy/configuration-api 19090:9090 18080:8080      # terminal 1
 curl -s -o /dev/null -w "ready: %{http_code}\n" http://127.0.0.1:19090/health/ready       # terminal 2: 200
@@ -329,6 +347,7 @@ curl -s -o /dev/null -w "8080 health (404): %{http_code}\n" http://127.0.0.1:180
 curl -s -o /dev/null -w "no token (401): %{http_code}\n" http://127.0.0.1:18080/v1/runtime/configuration
 ```
 Health and metrics are only on port 9090, which is in no Service and no Ingress. Keep it so.
+**You should see:** `ready: 200`, `8080 health (404): 404` and `no token (401): 401`. **If not:** `unable to listen on port`: the local port is in use, pick other numbers. `ready: 000`: the port-forward is not running (terminal 1 shows the error). `ready: 503`: the API is not ready, read `kubectl -n configuration logs deploy/configuration-api` (usually the database; section 6, problems 6 and 7). Stop the port-forward with Ctrl-C in terminal 1.
 
 ---
 
@@ -339,7 +358,7 @@ These are real problems from the first practice deployment.
 ### Problem 1: nginx says `Connection refused`, clients get 502, but `curl` on the node works (mode c)
 
 **Why:** kube-router (the NetworkPolicy engine of k3s) rejects traffic that comes from **outside** the cluster to the API pods unless a rule names its source. The base rule allows port 8080 only from the ingress controller namespace and the UI pods. The UI has **no** policy, so it worked while the API did not.
-**Fix:** a NetworkPolicy ingress rule for the API on 8080 from the load balancer IP and the node IP. The script (mode c) writes it. Example rule (the 10.0.0.x values are Examples):
+**Fix:** a NetworkPolicy ingress rule for the API on 8080 from the load balancer IP and the node IP. The script (mode c) writes it. On the first real deployment this rule was needed: without it the API refused the load balancer. Keep it. It is a second layer (defense in depth) next to `loadBalancerSourceRanges` on the two Services and your firewall; it does not replace them, and the UI has no policy at all. Example rule (the 10.0.0.x values are Examples):
 
 ```yaml
 - from:
@@ -399,7 +418,7 @@ The UI client in Keycloak does not list the UI https address. Add it to **Valid 
 
 ### Problem 9: Keycloak cannot be reached, or every API call is 401
 
-From inside the cluster: `kubectl -n configuration run kc-check --rm -i --restart=Never --image=curlimages/curl:8.11.1 -- curl -s -o /dev/null -w "%{http_code}\n" https://keycloak.example.org/realms/example/.well-known/openid-configuration` (Example address; the script does this for you). Expect `200`. `000`: DNS or firewall from the pods. `404`: wrong base or realm (the `/auth` prefix?). `60`: a private CA. 401 on every call: compare the `iss` of a token with `Authentication__Authority` character by character; check the audience mapper; read `kubectl -n configuration logs deploy/configuration-api`. 403: the user or client has no role or scope, or you expected a pair editor while organization claims are off.
+From inside the cluster: `kubectl -n configuration run kc-check --rm -i --restart=Never --image=curlimages/curl:8.11.1 -- curl -s -o /dev/null -w "%{http_code}\n" https://keycloak.example.org/realms/example/.well-known/openid-configuration` (Example address; the script does this for you). Expect `200`. `000`: curl got no answer, because of DNS or a firewall from the pods (curl's exit code is 6, 7 or 28), or because it does not trust the certificate (a private CA: `curl` stops with exit code 60 and `-w` still prints `000`; the exit code appears as `command terminated with exit code 60`). `404`: wrong base or realm (the `/auth` prefix?). 401 on every call: compare the `iss` of a token with `Authentication__Authority` character by character; check the audience mapper; read `kubectl -n configuration logs deploy/configuration-api`. 403: the user or client has no role or scope, or you expected a pair editor while organization claims are off.
 
 ### Problem 10: `<` or `>` in a command did something strange
 
@@ -409,6 +428,25 @@ You typed a placeholder like `<ADMIN_USER>` with its angle brackets. The shell r
 
 See [deploy/README.md](../../deploy/README.md), "Tag noise", and [publishing-nuget.md](publishing-nuget.md), section 8. It is cosmetic.
 
+### Problem 12: the change stream is cut every 60 seconds (modes a and b, Traefik v3)
+
+**Not tested.** Recent k3s versions ship Traefik v3. Its entrypoint read timeout (`respondingTimeouts.readTimeout`) defaults to 60 seconds, which may end the long-lived `GET /v1/runtime/changes` stream once a minute (I could only reason about this offline; check it on your cluster with `curl -N` as in section 7). Applications reconnect and still poll every 5 seconds, so nothing breaks; you only see reconnects.
+**Optional fix** (changes Traefik for **every** application on this cluster; the scripts never apply it). Write this file on the node, read it, then apply it:
+
+```yaml
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    additionalArguments:
+      - "--entryPoints.web.transport.respondingTimeouts.readTimeout=0"
+      - "--entryPoints.websecure.transport.respondingTimeouts.readTimeout=0"
+```
+`kubectl apply -f traefik-config.yaml` makes k3s redeploy Traefik (a short break at the front door). To undo it: `kubectl -n kube-system delete helmchartconfig traefik`. Mode a uses `websecure`, mode b uses `web`; the file sets both. If you already have a `HelmChartConfig` named `traefik`, merge the two `additionalArguments` into it instead of replacing it.
+
 ### Other quick checks
 
 | What you see | What to do |
@@ -416,7 +454,7 @@ See [deploy/README.md](../../deploy/README.md), "Tag noise", and [publishing-nug
 | `CreateContainerConfigError` | a Secret or key is missing: `kubectl -n configuration describe pod NAME`; redo `secrets` |
 | API pod not ready | `kubectl -n configuration logs deploy/configuration-api`: usually the database; `describe pod` shows the failing probe |
 | UI shows "502 The API is not reachable" | `UI_API_UPSTREAM` wrong (use the full `.svc.cluster.local` name), API pods not ready, or the NetworkPolicy blocks the UI |
-| Changes reach applications late | a proxy buffers or times out the change stream (section 7). Applications still poll every 5 seconds |
+| Changes reach applications late | a proxy buffers or times out the change stream (section 7; with Traefik v3 see problem 12). Applications still poll every 5 seconds |
 | Anything else | `kubectl -n configuration get events --sort-by=.lastTimestamp`; `logs NAME --previous` for a crashed pod |
 
 ---
@@ -479,8 +517,10 @@ server {
     }
 }
 ```
+**Mode c warning (Not tested).** The two node ports are plain http on **every** address of the node. Besides `loadBalancerSourceRanges` (written by the script for the load balancer IP/32), allow only the load balancer to reach those ports with a firewall on the node. The UI has no NetworkPolicy.
+
 **Mode b** is the same, but both `upstream` blocks point to Traefik's plain http port on the node (`server 10.0.0.5:80;`) and `Host $host` must stay, because Traefik routes by host name.
-Keep a port-80 server that redirects to https if you like. Check the syntax and reload: `sudo nginx -t && sudo systemctl reload nginx`.
+For modes a and b the front door is Traefik: see section 6, problem 12 (its default timeout may cut the stream). Keep a port-80 server that redirects to https if you like. Check the syntax and reload: `sudo nginx -t && sudo systemctl reload nginx`.
 
 **You should see** from any PC: `curl -sS -o /dev/null -w '%{http_code}\n' https://config-api.example.org/v1/runtime/configuration` gives `401`, and the UI address opens the sign-in. Stream test with a token: `curl -N -H "Authorization: Bearer TOKEN" -H "Accept: text/event-stream" https://config-api.example.org/v1/runtime/changes` prints a `revision` event at once, then a heartbeat line about every 15 seconds. (Put a real token in place of the whole word TOKEN; never paste a token into a shared place.)
 **If not:** 502 with `Connection refused` in the nginx log: section 6, problem 1. Events arrive late or in bursts: buffering is on somewhere (check `proxy_buffering off` took effect: `sudo nginx -T | grep -n proxy_buffering`).
@@ -597,9 +637,11 @@ These are **notes only**. The scripts and this guide change none of them. They a
 **Real first deployment (single node k3s, Traefik, `local-path`):** it found the problems of section 6 (admin user, passwords, the staged apply, TLS at an external nginx, the NetworkPolicy rule, the Keycloak redirect URIs, the red GitHub run, Postman). The scripts and this text were written after it. The scripts themselves have not run on a cluster yet.
 
 **Not tested:**
-- The scripts on a real cluster (the first real run is the first real test), including `expose` modes a and b, `teardown`, and the fresh test run of section 4 (including the Secret copy in option A).
+- The scripts on a real cluster (the first real run is the first real test), including `expose` modes a and b, `teardown`, and the fresh test run of section 4 (including the Secret copy in option c).
 - The nginx examples of section 7, including the stream through the load balancer and Traefik.
 - The iptables hint and the policy delete test (section 6, problem 1).
+- Mode c as a whole: `loadBalancerSourceRanges` through ServiceLB, the firewall advice and the optional `enablelb` node label (sections 1 and 7).
+- The optional Traefik `HelmChartConfig` and its effect on the change stream (section 6, problem 12).
 - A second PostgreSQL namespace layout other than the one used in the practice run, and a managed PostgreSQL.
 - `pg_dump`, `pg_restore`, the restore test, the real restore and the `rotate-epoch` Job built with `sed` (section 8).
 - `kubectl apply -k ... -l 'selector'` on every kubectl version (it worked in the practice run; older versions are untested), and the `kubectl drain` workarounds on one node.

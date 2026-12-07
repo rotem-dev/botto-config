@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+set +x    # never trace (also when this file is sourced alone)
 # secrets: the two Kubernetes Secrets the manifests expect. Sourced by configsvc.sh.
 #   configuration-db            ConnectionStrings__Configuration, ConnectionStrings__Retention, ConnectionStrings__Migrations
 #   configuration-keycloak-sync KeycloakSync__ClientSecret
@@ -96,7 +97,12 @@ build_db_secret_typed() {
   ask CS_DB_NAME "Database name" "configuration" valid_ident
   say "Type the existing database passwords (hidden). To make new ones, run: configsvc.sh database"
   for role in "${DB_ROLES[@]}"; do
-    [[ -s $SECDIR/pw.$role ]] || read_secret_file "$SECDIR/pw.$role" "Password of $role"
+    if [[ ! -s $SECDIR/pw.$role ]]; then
+      read_secret_file "$SECDIR/pw.$role" "Password of $role"
+      if (( ! DRYRUN )) && ! password_file_ok "$SECDIR/pw.$role"; then
+        die "The password of $role has a character this script cannot put into a connection string (a space, ; = ' \" or a backslash), or its length is not 12 to 128. Nothing was stored. Give the role a simpler password, then run this step again."
+      fi
+    fi
   done
   if (( ! DRYRUN )) && confirm "Test the three logins first?" y; then
     test_logins || die "A login failed, so the Secret was not written. Fix the passwords (configsvc.sh database) and try again."

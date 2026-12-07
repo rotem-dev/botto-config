@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+set +x    # never trace (also when this file is sourced alone)
 # deploy, expose, verify. Sourced by configsvc.sh.
 
 # ---- helpers ----------------------------------------------------------------------------------------------
@@ -37,7 +38,7 @@ configsvc.sh deploy
     1. deletes the old migrate Job (Jobs are immutable), applies part 1 (everything except the api, ui and cron
        workloads: config, services, policy, the migrate Job);
     2. waits for the migrate Job (CS_MIGRATE_TIMEOUT seconds, default 300) and shows its logs;
-    3. applies the rest, waits for the API and UI rollouts (CS_ROLLOUT_TIMEOUT, default 300s);
+    3. applies the rest, waits for the API and UI rollouts (CS_ROLLOUT_TIMEOUT seconds, default 300);
     4. starts the first registry sync from the CronJob and shows its logs.
   Needs: the overlay (configsvc.sh overlay) and both Secrets (configsvc.sh secrets).
 EOT
@@ -49,13 +50,18 @@ cmd_deploy() {
   show_target
   local d job
   d=$(overlay_dir)
-  [[ -f $d/kustomization.yaml ]] || die "No overlay for namespace $CS_NAMESPACE. Run: configsvc.sh overlay"
+  local have_overlay=1
+  if [[ ! -f $d/kustomization.yaml ]]; then
+    have_overlay=0
+    if (( DRYRUN )); then warn "No overlay file yet. A real run would stop here; run 'configsvc.sh overlay' first (it creates $d/kustomization.yaml). The dry run goes on without rendering."
+    else die "No overlay for namespace $CS_NAMESPACE. Run: configsvc.sh overlay"; fi
+  fi
   if ! ns_exists; then
     if (( DRYRUN )); then warn "Namespace $CS_NAMESPACE is missing (a real run would stop here)."; else die "Namespace $CS_NAMESPACE does not exist. Run: configsvc.sh namespace"; fi
   fi
   require_secrets
   init_secdir
-  render_overlay
+  if (( have_overlay )); then render_overlay; fi
   confirm "Apply this overlay to the cluster now?" y || die "Cancelled. Nothing was applied."
 
   kmut -n "$CS_NAMESPACE" delete job configuration-migrate --ignore-not-found
@@ -78,8 +84,8 @@ cmd_deploy() {
 
   step "Part 2: the rest"
   kmut apply -k "$d"
-  kmut -n "$CS_NAMESPACE" rollout status deployment/configuration-api --timeout="${CS_ROLLOUT_TIMEOUT:-300s}"
-  kmut -n "$CS_NAMESPACE" rollout status deployment/configuration-admin-ui --timeout="${CS_ROLLOUT_TIMEOUT:-300s}"
+  kmut -n "$CS_NAMESPACE" rollout status deployment/configuration-api --timeout="${CS_ROLLOUT_TIMEOUT:-300}s"
+  kmut -n "$CS_NAMESPACE" rollout status deployment/configuration-admin-ui --timeout="${CS_ROLLOUT_TIMEOUT:-300}s"
 
   step "First registry sync"
   job="configuration-registry-sync-manual-$(date +%s)"
@@ -115,15 +121,15 @@ check_tls_files() {
   subj=$(ossl x509 -in "$cert" -noout -subject 2>/dev/null || true)
   say "Certificate subject: ${subj#subject=}"
   for h in "$@"; do
-    if host_in_cert "$h" "$san" || [[ $subj == *"CN = $h"* || $subj == *"CN=$h"* ]]; then say "  covers $h: yes"
+    if host_in_cert "$h" "$san"; then say "  covers $h: yes"
     else warn "The certificate does not cover the host $h (subject alternative names: ${san:-none})."; bad=1; fi
   done
   if ! ossl x509 -in "$cert" -noout -checkend 0 >/dev/null 2>&1; then warn "The certificate has expired: $(ossl x509 -in "$cert" -noout -enddate 2>/dev/null)"; bad=1
   elif ! ossl x509 -in "$cert" -noout -checkend 1209600 >/dev/null 2>&1; then warn "The certificate expires in under 14 days: $(ossl x509 -in "$cert" -noout -enddate 2>/dev/null)"
   else say "  not after: $(ossl x509 -in "$cert" -noout -enddate 2>/dev/null | sed 's/^notAfter=//') (more than 14 days left)"; fi
   h1=$(ossl x509 -in "$cert" -noout -pubkey 2>/dev/null | ossl sha256 2>/dev/null | awk '{print $NF}') || h1=""
-  h2=$(ossl pkey -in "$key" -pubout 2>/dev/null | ossl sha256 2>/dev/null | awk '{print $NF}') || h2=""
-  if [[ -z $h2 ]]; then warn "The key file is not readable or not a PEM private key: $key"; bad=1
+  h2=$(ossl pkey -in "$key" -pubout -passin pass: 2>/dev/null | ossl sha256 2>/dev/null | awk '{print $NF}') || h2=""
+  if [[ -z $h2 ]]; then warn "The key file is not readable, is not a PEM private key, or is protected by a passphrase (not supported; remove the passphrase from a copy): $key"; bad=1
   elif [[ -z $h1 || $h1 != "$h2" ]]; then warn "The private key does not belong to the certificate (the public key hashes differ)."; bad=1
   else say "  key matches the certificate: yes"; fi
   (( bad == 0 )) || return 1
@@ -141,6 +147,11 @@ Hint for the external nginx (it ends TLS and forwards plain http to this node):
   # In both: proxy_set_header Host \$host;  proxy_set_header X-Forwarded-Proto https;  proxy_http_version 1.1;
   # API (long-lived stream /v1/runtime/changes): proxy_buffering off;  proxy_read_timeout 3600s;
   # If nginx logs "Connection refused" or clients get 502, check the NetworkPolicy rule for $CS_LB_IP and $CS_NODE_IP.
+
+WARNING (Not tested): the ports $CS_UI_PORT and $CS_API_PORT speak plain http on EVERY address of this node, not only for the load balancer.
+  * The Services carry loadBalancerSourceRanges for $CS_LB_IP/32 only. Also close the two ports with a firewall for everyone else.
+  * The UI has no NetworkPolicy. The API has one (a second layer: it lets in $CS_LB_IP and $CS_NODE_IP on 8080).
+  * Optional: to open the ports only on chosen nodes, label them: kubectl label node NODE_NAME svccontroller.k3s.cattle.io/enablelb=true
 EOT
 }
 
@@ -152,8 +163,10 @@ configsvc.sh expose
     a) Traefik Ingress with a TLS secret: asks for the certificate and key FILE paths and creates a
        kubernetes.io/tls Secret from them (the key is never printed).
     b) Traefik Ingress, plain http (entrypoint web, no tls block) behind a load balancer that ends TLS.
-    c) Two Services of type LoadBalancer (k3s ServiceLB opens your two ports on the node) and one extra
-       NetworkPolicy rule on 8080 for the load balancer IP/32 and the node IP/32; prints an nginx upstream hint.
+    c) Two Services of type LoadBalancer (k3s ServiceLB opens your two ports on the node, with
+       loadBalancerSourceRanges for the load balancer IP/32) and one extra NetworkPolicy rule on 8080 for the load
+       balancer IP/32 and the node IP/32 (a second layer); prints an nginx upstream hint. Not tested. The two ports
+       are plain http on every node address: close them with a firewall. The UI has no NetworkPolicy.
   The ingress class is asked too (default traefik).
 EOT
 }
@@ -170,12 +183,15 @@ cmd_expose() {
     [[ -n ${!k-} ]] || miss=1
   done
   if (( miss )); then ask_overlay_basics; fi
+  if [[ $CS_EXPOSE_MODE == a ]]; then
+    # The certificate is checked BEFORE anything is written: a failed check leaves the overlay and the cluster as they were.
+    ask CS_TLS_CERT "Path of the certificate file (full chain, PEM)" "" valid_path
+    ask CS_TLS_KEY "Path of the private key file (PEM; its contents are never printed)" "" valid_path
+    check_tls_files "$CS_TLS_CERT" "$CS_TLS_KEY" "$CS_UI_HOST" "$CS_API_HOST" || die "The certificate check failed (see above). Nothing was written or created. Fix the files or the host names and run expose again."
+  fi
   write_overlay
   case $CS_EXPOSE_MODE in
     a)
-      ask CS_TLS_CERT "Path of the certificate file (full chain, PEM)" "" valid_path
-      ask CS_TLS_KEY "Path of the private key file (PEM; its contents are never printed)" "" valid_path
-      check_tls_files "$CS_TLS_CERT" "$CS_TLS_KEY" "$CS_UI_HOST" "$CS_API_HOST"         || die "The certificate check failed (see above). Nothing was created. Fix the files or the host names and run expose again."
       ensure_namespace
       apply_secret tls "$CS_TLS_SECRET" "--cert=$CS_TLS_CERT" "--key=$CS_TLS_KEY" ;;
     b) say "Mode b: plain http through Traefik (entrypoint web). The load balancer in front must end TLS and forward to this node." ;;
@@ -187,6 +203,9 @@ cmd_expose() {
   if (( ! DRYRUN )); then
     say "Ingresses:"; kc -n "$CS_NAMESPACE" get ingress 2>&1 | sed 's/^/  /' || true
     say "Services:";  kc -n "$CS_NAMESPACE" get svc 2>&1 | sed 's/^/  /' || true
+  fi
+  if [[ $CS_EXPOSE_MODE == a || $CS_EXPOSE_MODE == b ]]; then
+    say "Note: newer k3s ships Traefik v3, whose default read timeout may cut the change stream about every 60 seconds. Applications still poll, so this is harmless but noisy. An optional fix (not applied by this script, Not tested) is in docs/manual/deploy-kubernetes.md, section 6, problem 12."
   fi
   keycloak_reminder
   save_answers
@@ -201,8 +220,7 @@ curl_code() {
 
 # start_forward TARGET LOCALPORT:REMOTEPORT: background port-forward (goes through the kubelet, so a NetworkPolicy does not block it).
 start_forward() {
-  kc -n "$CS_NAMESPACE" port-forward "$1" "$2" >/dev/null 2>&1 &
-  BG_PIDS+=("$!")
+  start_bg "${KC[@]}" -n "$CS_NAMESPACE" port-forward "$1" "$2"
 }
 
 wait_port_code() { # wait_port_code URL: waits until the forward answers (any code but 000)
@@ -273,6 +291,7 @@ cmd_verify() {
   if [[ -n ${CS_KC_URL:-} && -n ${CS_KC_REALM:-} ]] && confirm "Check that the cluster can reach Keycloak?" y; then keycloak_check; fi
   if confirm "Run a token test (asks for a client id and its secret, hidden)?" n CS_VERIFY_TOKEN; then token_test "$api_port"; fi
 
+  stop_bg    # the port-forwards are not needed any more
   if (( VERIFY_FAILS > 0 )); then die "$VERIFY_FAILS check(s) failed. See the lines marked FAIL."; fi
   say "Verify finished."
 }
@@ -287,6 +306,10 @@ token_test() {
     cid=${cid%$'\r'}
   fi
   valid_word "$cid" || die "That client id is not valid."
+  if [[ $CS_KC_URL == http://* ]]; then
+    warn "The Keycloak address is plain http: the client secret would cross the network without encryption."
+    confirm "Send the client secret over plain http anyway? (test networks only)" n CS_TOKEN_OVER_HTTP || { warn "Token test skipped."; return 0; }
+  fi
   read_secret_file "$SECDIR/tok.secret" "Client secret of $cid"
   if (( DRYRUN )); then
     say "[dry-run] would request a token (client_credentials) from $CS_KC_URL/realms/$CS_KC_REALM/protocol/openid-connect/token and call the API."

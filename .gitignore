@@ -40,3 +40,7 @@ ac6-evidence.json
 deploy/k8s/overlays/local-*/
 deploy/scripts/.answers.*.env
 deploy/scripts/.answers.*.env.tmp.*
+
+# Certificates and keys must never be committed (the scripts only read them from paths you give)
+*.pem
+*.key

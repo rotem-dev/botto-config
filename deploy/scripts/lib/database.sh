@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+set +x    # never trace (also when this file is sourced alone)
 # database: roles, database, citext, passwords, login tests. Sourced by configsvc.sh.
 #
 # The names are fixed by the migrations and the manifests (docs/manual/deploy-kubernetes.md, section 5.2):
@@ -31,7 +32,16 @@ b = lambda x: base64.b64encode(x).decode()
 print("SCRAM-SHA-256$%d:%s$%s:%s" % (n, b(salt), b(hashlib.sha256(ck).digest()), b(sk)))
 '
 
-find_python() { local p; for p in python3 python; do command -v "$p" >/dev/null 2>&1 && { printf '%s' "$p"; return 0; }; done; return 1; }
+# A python 3 that understands -I (isolated mode). Python 2 does not, so it is skipped and the fallback is used.
+find_python() {
+  local p
+  for p in python3 python; do
+    command -v "$p" >/dev/null 2>&1 || continue
+    "$p" -I -c 'import sys, hashlib, hmac, base64; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1 || continue
+    printf '%s' "$p"; return 0
+  done
+  return 1
+}
 
 # pg_admin [psql args]: SQL comes on stdin. Used only after discover_pg.
 pg_admin() {
@@ -82,20 +92,33 @@ print_state() {
 }
 
 # ---- passwords --------------------------------------------------------------------------------------------
-# set_role_password ROLE FILE. Preferred: a SCRAM-SHA-256 hash made on this host (needs python); the server then never
-# sees the clear password, so no server log can hold it. Fallback without python: the text goes over stdin as a psql
-# variable (ALTER ROLE r PASSWORD :'pw'), after the session turns statement logging off. See README, "Setting passwords".
+# pw_session_prelude: the lines sent BEFORE a password, in the same psql session: statement logging off. They need a
+# superuser admin (pg_authid is read as that admin anyway). If one of them fails, psql stops (ON_ERROR_STOP) before the
+# password line is read. pg_stat_statements.track_utility is switched off only when that module is loaded (checked in
+# pg_settings first), so a server without the module does not fail on it.
+pw_session_prelude() {
+  printf '%s\n' "SET log_statement = 'none';" "SET log_min_error_statement = 'panic';" "SET log_min_duration_statement = -1;" \
+    "SELECT EXISTS (SELECT 1 FROM pg_settings WHERE name = 'pg_stat_statements.track_utility') AS has_pgss \\gset" \
+    '\if :has_pgss' "SET pg_stat_statements.track_utility = off;" '\endif' '\set VERBOSITY terse'
+}
+
+# set_role_password ROLE FILE. Preferred: a SCRAM-SHA-256 hash made on this host (needs python 3); the server then never
+# sees the clear password. The verifier is not the password, but it could be cracked offline if it were logged, so the
+# session turns logging off here too. Fallback without python: the text goes over stdin as a psql variable
+# (ALTER ROLE r PASSWORD :'pw'), after the same prelude. See README, "Setting passwords".
 set_role_password() {
   local role=$1 file=$2 py verifier
   if (( DRYRUN )); then say "[dry-run] would set the password of role $role (SCRAM-SHA-256 hash sent on stdin; value hidden)"; return 0; fi
   if py=$(find_python); then
     verifier=$("$py" -I -c "$SCRAM_PY" < "$file") || die "Could not compute the SCRAM hash for $role."
     [[ $verifier == SCRAM-SHA-256\$* ]] || die "Unexpected hash format for $role."
-    printf 'ALTER ROLE "%s" PASSWORD '"'"'%s'"'"';\n' "$role" "$verifier" | pg_admin -d postgres -q \
-      || die "Setting the password of $role failed."
+    {
+      pw_session_prelude
+      printf 'ALTER ROLE "%s" PASSWORD '"'"'%s'"'"';\n' "$role" "$verifier"
+    } | pg_admin -d postgres -q || die "Setting the password of $role failed (the SET lines need a superuser admin)."
   else
     {
-      printf '%s\n' "SET log_statement = 'none';" "SET log_min_error_statement = 'panic';" "SET log_min_duration_statement = -1;" '\set VERBOSITY terse'
+      pw_session_prelude
       printf '\\set pw '"'"
       cat -- "$file"
       printf '%s\n' "'"
@@ -146,7 +169,7 @@ other_dbs_using_roles() {
   local r list=""
   for r in "${DB_ROLES[@]}"; do list+="'$r',"; done
   list=${list%,}
-  pg_query postgres "SELECT datname FROM pg_database WHERE datname <> '$CS_DB_NAME' AND datdba IN (SELECT oid FROM pg_roles WHERE rolname IN ($list)) UNION SELECT d.datname FROM pg_shdepend s JOIN pg_database d ON d.oid = s.dbid WHERE s.refclassid = 'pg_authid'::regclass AND s.refobjid IN (SELECT oid FROM pg_roles WHERE rolname IN ($list)) AND d.datname <> '$CS_DB_NAME'" | tr -d '\r'
+  pg_query postgres "SELECT datname FROM pg_database WHERE datname <> '$CS_DB_NAME' AND datdba IN (SELECT oid FROM pg_roles WHERE rolname IN ($list)) UNION SELECT d.datname FROM pg_shdepend s JOIN pg_database d ON (d.oid = s.dbid OR (s.dbid = 0 AND s.classid = 'pg_database'::regclass AND d.oid = s.objid)) WHERE s.refclassid = 'pg_authid'::regclass AND s.refobjid IN (SELECT oid FROM pg_roles WHERE rolname IN ($list)) AND d.datname <> '$CS_DB_NAME'" | tr -d '\r'
 }
 
 valid_cmode() { [[ $1 =~ ^[ctr]$ ]]; }
@@ -161,11 +184,25 @@ copy_pws_from_namespace() {
   src=$CS_COPY_FROM_NS
   [[ $src != "$CS_NAMESPACE" ]] || { warn "That is this namespace."; return 1; }
   load_pws_from_secret "$src" || { warn "Could not read the passwords from the Secret configuration-db in $src."; return 1; }
-  say "Copied the three passwords from namespace $src (in memory only, nothing shown)."
+  say "Copied the three passwords from namespace $src (held only in the private folder, nothing shown)."
 }
 
-# reset_confirmed DEFAULT: asks before new passwords are set on the shared roles. If other databases use them, it names
-# them and needs the typed word "reset". The default is never a reset when roles already have passwords.
+# confirm_reset_typed: a RESET of passwords that exist. ALWAYS needs the typed word "reset" (--confirm reset), whether or not
+# the query finds other databases, and even if the query fails (then it says so). Names the other databases when it finds some.
+confirm_reset_typed() {
+  local others="" checked=1
+  others=$(other_dbs_using_roles 2>/dev/null) || checked=0
+  if (( ! checked )); then
+    warn "Could not check whether other databases use the shared roles. Assume that they do."
+  elif [[ -n $others ]]; then
+    warn "These other databases use the shared roles: $(printf '%s' "$others" | tr '\n' ' ')"
+  fi
+  warn "A reset gives the roles new passwords. Every install that uses them fails to connect until its Secret is updated."
+  confirm_name "Reset the passwords of the shared roles." "reset"
+}
+
+# reset_confirmed DEFAULT: for roles that have NO password yet (first setup). If other databases use the roles, it names
+# them and needs the typed word "reset". Resetting passwords that exist uses confirm_reset_typed.
 reset_confirmed() {
   local others
   others=$(other_dbs_using_roles 2>/dev/null) || others=""
@@ -192,10 +229,16 @@ existing_pw_menu() {
     m=$CS_EXISTING_PW_MODE
     case $m in
       c) if copy_pws_from_namespace && test_logins; then HAVE_PW=1; STORE_NEEDED=1; return 0; fi ;;
-      t) local role
-         for role in "${DB_ROLES[@]}"; do read_secret_file "$SECDIR/pw.$role" "Existing password of $role"; done
-         if test_logins; then HAVE_PW=1; STORE_NEEDED=1; return 0; fi ;;
-      r) if reset_confirmed n; then RESET_PW=1; return 0; fi ;;
+      t) local role okpw=1
+         for role in "${DB_ROLES[@]}"; do
+           read_secret_file "$SECDIR/pw.$role" "Existing password of $role"
+           if (( ! DRYRUN )) && ! password_file_ok "$SECDIR/pw.$role"; then
+             warn "The password of $role has a character this script cannot put into a connection string (space, ; = ' \" or \\), or its length is not 12 to 128. Use option c, change the role's password to a simpler one by hand, or reset (r)."
+             rm -f -- "$SECDIR/pw.$role"; okpw=0; break
+           fi
+         done
+         if (( okpw )) && test_logins; then HAVE_PW=1; STORE_NEEDED=1; return 0; fi ;;
+      r) if confirm_reset_typed; then RESET_PW=1; return 0; fi ;;
     esac
     (( ! NONINTERACTIVE )) || die "That choice did not work (see above). Nothing was reset."
     CS_EXISTING_PW_MODE=""
@@ -254,7 +297,8 @@ cmd_database() {
   sql+="\\connect $db"$'\n'
   sql+="CREATE EXTENSION IF NOT EXISTS citext;"$'\n'
   pg_apply_sql postgres "$sql"
-  say "Roles, database, grants and citext are in place."
+  if (( DRYRUN )); then say "[dry-run] nothing was changed. A real run would put the roles, the database, the grants and citext in place."
+  else say "Roles, database, grants and citext are in place."; fi
 
   # 2. passwords. Roles that already have passwords are shared with other installs: never reset them by default.
   (( DRYRUN )) || pg_load_state
@@ -265,11 +309,15 @@ cmd_database() {
     [[ ${ROLE_HASPW[$r]-f} != t ]] || anypw=1
   done
   if (( DRYRUN )); then
-    say "[dry-run] would check the passwords. If the roles have none: set them. If they have and this namespace has no Secret: copy, type or (typed confirmation) reset."
+    if (( nopw && ! anypw )); then
+      say "[dry-run] the roles have no password yet: a real run would set new ones. You would choose g (random) or t (typed)${CS_DB_PW_MODE:+; now set: CS_DB_PW_MODE=$CS_DB_PW_MODE}."
+    elif (( anypw )); then
+      say "[dry-run] the roles have passwords$( (( nopw )) && printf " (some of them)"). A real run would test the logins with the Secret configuration-db of this namespace. If that Secret is missing or does not work, it would offer c (copy from another namespace), t (type the existing passwords) or r (reset; needs the typed word reset)${CS_EXISTING_PW_MODE:+; now set: CS_EXISTING_PW_MODE=$CS_EXISTING_PW_MODE}. It never resets by default."
+    fi
   elif (( nopw == 0 )); then
     if load_pws_from_secret && { say "Testing the logins with the passwords stored in the Secret configuration-db:"; test_logins; }; then
       HAVE_PW=1; say "All three roles can log in. Nothing to fix."
-      if confirm "Reset the passwords anyway?" n CS_RESET_PASSWORDS && reset_confirmed n; then RESET_PW=1; fi
+      if confirm "Reset the passwords anyway?" n CS_RESET_PASSWORDS && confirm_reset_typed; then RESET_PW=1; fi
     else
       existing_pw_menu
     fi

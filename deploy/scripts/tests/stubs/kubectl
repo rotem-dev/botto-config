@@ -90,7 +90,7 @@ case $1 in
     [[ $2 != namespace ]] || rm -f "$st/ns.$3" ;;
   logs) echo 'migration finished' ;;
   rollout) mutlog "rollout $*"; echo 'successfully rolled out' ;;
-  port-forward) exec sleep 60 ;;
+  port-forward) echo $$ >> "$S/log/pf.pids"; exec sleep 60 ;;
   run) mutlog "run pod"; printf '200' ;;
   exec)
     shift
@@ -113,7 +113,7 @@ case $1 in
       case $query in
         "SHOW server_version_num") echo "${STUB_PG_VERSION:-160002}" ;;
         *pg_get_userbyid*) if [[ -f $st/db_owner ]]; then cat "$st/db_owner"; fi ;;
-        *pg_shdepend*) if [[ -f $st/other_users ]]; then cat "$st/other_users"; fi ;;
+        *pg_shdepend*) [[ -z ${STUB_FAIL_OTHER:-} ]] || { echo "stub psql: query failed" >&2; exit 1; }; if [[ -f $st/other_users ]]; then cat "$st/other_users"; fi ;;
         *pg_authid*) sort "$st/roles" ;;
         *) echo "stub psql: unhandled query" >&2; exit 1 ;;
       esac
