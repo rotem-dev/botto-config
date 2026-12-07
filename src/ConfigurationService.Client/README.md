@@ -68,6 +68,10 @@ Do not put the client secret in `appsettings.json`. Supply it through a configur
 `ConfigurationService__ClientSecret`. A secret that must change while the application runs needs a source that reloads (not an
 environment variable); see the manual, section "Rotating the client secret".
 
+**Console application?** Add `Microsoft.Extensions.Hosting`, use `Host.CreateApplicationBuilder`, call `await host.StartAsync()` and
+keep the program running to receive changes. The client does not work with a plain `new ConfigurationBuilder()`. The manual has a
+complete program, section 4.
+
 Read the settings with `IOptionsMonitor<T>` (and `OnChange`) to see updates. Several tenants in one host use
 `AddConfigurationServicePair`. If the service cannot be reached at startup, the application does not start
 (`ConfigurationServiceClientException`). While running, the last values stay in use during an outage.

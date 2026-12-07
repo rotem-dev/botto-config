@@ -14,21 +14,24 @@ runs. A change that someone saves normally reaches the application within about 
 1. [What you need before you start](#1-what-you-need-before-you-start)
 2. [Install](#2-install)
 3. [Register one pair](#3-register-one-pair)
-4. [Several pairs in one host](#4-several-pairs-in-one-host)
-5. [Options of the client](#5-options-of-the-client)
-6. [Typed options and callbacks](#6-typed-options-and-callbacks)
-7. [Setting names and how values appear](#7-setting-names-and-how-values-appear)
-8. [Startup and startup failure](#8-startup-and-startup-failure)
-9. [While running: outages](#9-while-running-outages)
-10. [Revocation](#10-revocation)
-11. [Rotating the client secret](#11-rotating-the-client-secret)
-12. [Health checks](#12-health-checks)
-13. [Metrics](#13-metrics)
-14. [Logging](#14-logging)
-15. [Azure Key Vault (add-on)](#15-azure-key-vault-add-on)
-16. [Troubleshooting](#16-troubleshooting)
-17. [Known limits](#17-known-limits)
-18. [How the examples were checked](#18-how-the-examples-were-checked)
+4. [Console applications and workers](#4-console-applications-and-workers)
+5. [Several pairs in one host](#5-several-pairs-in-one-host)
+6. [Options of the client](#6-options-of-the-client)
+7. [Typed options and callbacks](#7-typed-options-and-callbacks)
+8. [Reading values: one key, all keys, what changed](#8-reading-values-one-key-all-keys-what-changed)
+9. [Setting names and how values appear](#9-setting-names-and-how-values-appear)
+10. [Startup and startup failure](#10-startup-and-startup-failure)
+11. [While running: outages](#11-while-running-outages)
+12. [Revocation](#12-revocation)
+13. [Rotating the client secret](#13-rotating-the-client-secret)
+14. [Health checks](#14-health-checks)
+15. [Metrics](#15-metrics)
+16. [Logging](#16-logging)
+17. [Azure Key Vault (add-on)](#17-azure-key-vault-add-on)
+18. [Tests and local development without the service](#18-tests-and-local-development-without-the-service)
+19. [Troubleshooting](#19-troubleshooting)
+20. [Known limits](#20-known-limits)
+21. [How the examples were checked](#21-how-the-examples-were-checked)
 
 ---
 
@@ -49,8 +52,9 @@ The Keycloak side is explained in the [Keycloak guide](keycloak-guide.md).
 
 ## 2. Install
 
-The package is not on a public feed. For now you build it from this repository and use the folder as a local package source.
-(Publishing the package to a shared feed will be described in a later step.)
+The package is not on a public feed yet. If your team has put it on a feed (nuget.org, GitHub Packages or Azure DevOps Artifacts, as
+the [publishing guide](publishing-nuget.md) describes), add that feed and go to step 3. Otherwise build it from this repository and use
+the folder as a local package source:
 
 1. In the Configuration Service repository, pack it:
 
@@ -67,11 +71,19 @@ The package is not on a public feed. For now you build it from this repository a
    ```xml
    <configuration>
      <packageSources>
-       <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+       <clear />
        <add key="configuration-local" value="C:\path\to\ConfigurationService\local-results\packages" />
+       <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
      </packageSources>
+     <packageSourceMapping>
+       <packageSource key="configuration-local"><package pattern="Botto.Config.Client" /></packageSource>
+       <packageSource key="nuget.org"><package pattern="*" /></packageSource>
+     </packageSourceMapping>
    </configuration>
    ```
+
+   The `packageSourceMapping` makes NuGet take `Botto.Config.Client` **only** from your folder. Without it, anybody who uploads a
+   package with this id to nuget.org could get their code into your build.
 
 3. Add the package to your application:
 
@@ -98,7 +110,7 @@ Most applications serve one pair. Register it with `AddConfigurationService`:
 ```csharp
 using ConfigurationService.Client;
 
-var builder = WebApplication.CreateBuilder(args);       // or Host.CreateApplicationBuilder(args)
+var builder = WebApplication.CreateBuilder(args);       // a console app: see section 4
 
 // Sources that supply the client options (environment, user secrets, a secret file, a vault)
 // must be added before the next line.
@@ -129,7 +141,7 @@ dotnet user-secrets set ConfigurationService:ClientSecret <client-secret>     # 
 ```
 
 A running application picks up a new secret without a restart only if its source reloads. Environment variables never do. See
-[section 11](#11-rotating-the-client-secret).
+[section 13](#13-rotating-the-client-secret).
 
 What `AddConfigurationService` does:
 
@@ -147,11 +159,176 @@ builder.AddConfigurationService("Platform:Configuration", options => options.Sta
 ```
 
 A complete small application with typed options, a worker that listens for changes, a health endpoint and a secret file that reloads
-is shown in [section 6](#6-typed-options-and-callbacks) and [section 12](#12-health-checks).
+is shown in [section 7](#7-typed-options-and-callbacks) and [section 14](#14-health-checks).
 
 ---
 
-## 4. Several pairs in one host
+## 4. Console applications and workers
+
+A console application uses the client the same way as a web application, but you must do three things that a web application does
+for you.
+
+**1. Use a host.** The client does not plug into a plain `new ConfigurationBuilder()`. It needs a host builder
+(`Host.CreateApplicationBuilder`), because the host runs the background work that receives changes. The host builder is the normal
+.NET way to build console applications and background services, and it is fine for production. A plain console project does not
+reference it, so add the package:
+
+```
+dotnet add package Microsoft.Extensions.Hosting
+```
+
+**2. Start the host.** `AddConfigurationService` loads the first values. Only `StartAsync` (or `Run`/`RunAsync`) starts the change
+stream. Without it, the values never change.
+
+**3. Keep running if you want changes.** Changes can only reach a process that is still running. An application that reads its
+values and exits does not need them: it gets fresh values each time it starts.
+
+A complete program. It was run against the local stack (see [section 21](#21-how-the-examples-were-checked)):
+
+```csharp
+using ConfigurationService.Client;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Primitives;
+
+var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
+{
+    Args = args,
+    ContentRootPath = AppContext.BaseDirectory      // finds appsettings.json next to the .exe, wherever it is started from
+});
+
+// 1. Sources that supply the client secret (a vault, a secret file) go here, BEFORE AddConfigurationService.
+
+// 2. Load the settings. This waits until the first snapshot is loaded (up to StartupTimeout, 30 seconds).
+try
+{
+    builder.AddConfigurationService();               // reads the section "ConfigurationService"
+}
+catch (Exception e) when (e is ConfigurationServiceClientException or InvalidOperationException)
+{
+    Console.Error.WriteLine(e.Message);              // safe to print: no values, tokens or secrets
+    return 1;
+}
+
+// 3. Build and start the host. Starting it starts the change stream: without StartAsync, values never change.
+using var host = builder.Build();
+await host.StartAsync();
+
+var configuration = host.Services.GetRequiredService<IConfiguration>();      // all sources together
+var serviceOnly = host.Services.GetRequiredService<IConfigurationServicePairs>()
+                               .GetConfiguration(Options.DefaultName);       // only the values from the service
+
+// 4. Read one value. Read it again each time you need it; do not keep it in a field.
+Console.WriteLine($"Sample:Greeting = {configuration["Sample:Greeting"] ?? "(not set)"}");
+
+// 5. List everything the service sent.
+foreach (var (key, value) in Snapshot(serviceOnly).OrderBy(kv => kv.Key))
+    Console.WriteLine($"  {key} = {value}");
+
+if (args.Contains("--once"))                         // a job that runs once and exits
+{
+    await host.StopAsync();
+    return 0;
+}
+
+// 6. Be told what changed, with the old and the new value.
+var previous = Snapshot(serviceOnly);
+using var subscription = ChangeToken.OnChange(serviceOnly.GetReloadToken, () =>
+{
+    var current = Snapshot(serviceOnly);
+    foreach (var key in previous.Keys.Union(current.Keys, StringComparer.OrdinalIgnoreCase).Order())
+    {
+        previous.TryGetValue(key, out var oldValue);
+        current.TryGetValue(key, out var newValue);
+        if (oldValue is null) Console.WriteLine($"Added:   {key} = {newValue}");
+        else if (newValue is null) Console.WriteLine($"Removed: {key} (was {oldValue})");
+        else if (oldValue != newValue) Console.WriteLine($"Changed: {key}: {oldValue} -> {newValue}");
+    }
+    previous = current;
+});
+
+// 7. Keep running until Ctrl+C (or SIGTERM in a container), so that changes can arrive.
+Console.WriteLine("Waiting for changes. Press Ctrl+C to stop.");
+await host.WaitForShutdownAsync();
+return 0;
+
+static Dictionary<string, string> Snapshot(IConfiguration config) =>
+    config.AsEnumerable()
+          .Where(kv => kv.Value is not null)
+          .ToDictionary(kv => kv.Key, kv => kv.Value!, StringComparer.OrdinalIgnoreCase);
+```
+
+The project file needs both packages and must copy `appsettings.json` to the output folder:
+
+```xml
+<ItemGroup>
+  <PackageReference Include="Botto.Config.Client" Version="0.2.0" />
+  <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.0" />
+</ItemGroup>
+<ItemGroup>
+  <None Update="appsettings.json" CopyToOutputDirectory="PreserveNewest" />
+</ItemGroup>
+```
+
+`appsettings.json` is the same as in [section 3](#3-register-one-pair). The client logs one Information line for every snapshot it
+applies. In a console application these lines appear between your own output. To keep them but hide the other .NET lines:
+
+```json
+"Logging": { "LogLevel": { "Default": "Warning", "ConfigurationService.Client": "Information" } }
+```
+
+What it printed when `Sample.MaxItems` was changed from 20 to 21 and back in the admin API while it ran:
+
+```
+Waiting for changes. Press Ctrl+C to stop.
+info: ConfigurationService.Client[0]
+      Configuration pair '(host)': snapshot applied, revision ….2304, 1 changed paths.
+Changed: Sample:MaxItems: 20 -> 21
+info: ConfigurationService.Client[0]
+      Configuration pair '(host)': snapshot applied, revision ….2305, 1 changed paths.
+Changed: Sample:MaxItems: 21 -> 20
+```
+
+### Run once, or keep running?
+
+| Your application | What to do |
+|---|---|
+| Runs once and exits (a scheduled job, a command-line tool) | Leave out step 6 and `WaitForShutdownAsync`. Call `await host.StopAsync()` before you exit. |
+| Keeps running (a worker, a service, a container) | Keep steps 6 and 7. Read values again each time you need them, or use `IOptionsMonitor<T>` ([section 7](#7-typed-options-and-callbacks)). |
+| A bigger worker with its own classes | Put the work in a `BackgroundService` and call `await host.RunAsync()`. The sample application does this: `samples/ConfigurationService.Client.Sample`. |
+
+### What the host builder adds
+
+`Host.CreateApplicationBuilder` reads more sources than a plain `ConfigurationBuilder`, in this order. A later source overrides an
+earlier one, and the service values come after all of them ([section 3](#3-register-one-pair)):
+
+1. `appsettings.json`, then `appsettings.{Environment}.json` if it exists (for example `appsettings.Production.json`).
+2. User secrets, only when the environment is `Development` and the project has a `UserSecretsId`.
+3. Environment variables, for example `ConfigurationService__ClientSecret` (two underscores mean `:`).
+4. Command-line arguments in the form `--Key=Value`, only if you pass `Args`. Plain words such as `run` are ignored.
+
+The environment comes from `DOTNET_ENVIRONMENT`. When it is not set, it is `Production`. If you want none of these sources, use
+`Host.CreateEmptyApplicationBuilder(...)` and add your own. In most cases the defaults are what you want: environment variables are
+the normal way to give settings to a container.
+
+The host also handles Ctrl+C and the stop signal of Docker and Kubernetes (SIGTERM): `WaitForShutdownAsync` returns, and the client
+closes its connection cleanly.
+
+### Good to know
+
+- `ContentRootPath = AppContext.BaseDirectory` makes the host find `appsettings.json` next to the program. Without it, the host looks
+  in the current folder, which is wrong when you start the program from somewhere else (a scheduled task, a service).
+- `AddConfigurationService` **blocks** until the first values are loaded, up to `StartupTimeout`. If the service cannot be reached, it
+  throws, and the program above exits with code 1 ([section 10](#10-startup-and-startup-failure)).
+- Your own existing code can stay. If you already build a `ConfigurationBuilder` (for example for Azure Key Vault), add the same sources
+  to `builder.Configuration` instead, before `AddConfigurationService`. Then use `host.Services.GetRequiredService<IConfiguration>()`
+  where you used the built configuration. [Section 17](#17-azure-key-vault-add-on) shows the vault.
+
+---
+
+## 5. Several pairs in one host
 
 A host that serves several tenants registers one **named pair** for each. Every pair is fully separate: its own token, HTTP connection,
 snapshot, `IConfiguration` and named options. Nothing is merged, and nothing is added to `builder.Configuration`.
@@ -204,7 +381,7 @@ Rules:
 
 ---
 
-## 5. Options of the client
+## 6. Options of the client
 
 These keys are read from the section you registered (`ConfigurationService` by default).
 
@@ -223,7 +400,7 @@ These keys are read from the section you registered (`ConfigurationService` by d
 
 Durations use the form `hh:mm:ss`. The options are read once, at registration. A wrong option throws `InvalidOperationException`
 that names the configuration key and never its value. After registration, only `ClientSecret` follows configuration reloads
-([section 11](#11-rotating-the-client-secret)). A change to any other option needs a restart.
+([section 13](#13-rotating-the-client-secret)). A change to any other option needs a restart.
 
 HTTP redirects are not followed, so give the final addresses. A token or snapshot answer larger than 64 MB is not read (it is
 reported as `Network`).
@@ -233,7 +410,7 @@ Docker's published ports on `127.0.0.1` do). The first attempt on `::1` can cost
 
 ---
 
-## 6. Typed options and callbacks
+## 7. Typed options and callbacks
 
 Bind a class to a section of your settings and read it through `IOptionsMonitor<T>`. The example below was compiled, and it was run
 against the local stack (the secret came from a JSON file; a change of `Billing.TimeoutSeconds` from 30 to 45 was seen by the
@@ -317,7 +494,87 @@ A `Worker` without a web server can read the health state with `HealthCheckServi
 
 ---
 
-## 7. Setting names and how values appear
+## 8. Reading values: one key, all keys, what changed
+
+Typed options ([section 7](#7-typed-options-and-callbacks)) are the best way for most code. When you want the raw keys and values,
+use `IConfiguration`. The program in [section 4](#4-console-applications-and-workers) shows each of these in full.
+
+### Two views
+
+| View | How to get it | What it holds |
+|---|---|---|
+| The host configuration | `IConfiguration` from the services (or `builder.Configuration`) | The service values **and** `appsettings.json`, environment variables, a vault and every other source, merged |
+| The pair's own configuration | `IConfigurationServicePairs.GetConfiguration(name)` | Only the values from the service |
+
+The `name` is the pair name. With `AddConfigurationService` there is one pair and its name is the empty string; `Options.DefaultName`
+is the same `""` and reads better. With named pairs ([section 5](#5-several-pairs-in-one-host)) use the name you registered, for
+example `"acme"`. `IConfigurationServicePairs.Names` lists them.
+
+Read a value from the host configuration when you want the value your application really uses (a local source after the service would
+win). Use the pair's own configuration to see or list what the service sent.
+
+### One value
+
+```csharp
+string? greeting = configuration["Sample:Greeting"];             // setting "Sample.Greeting"; null when it is not set
+int maxItems = configuration.GetValue("Sample:MaxItems", 10);     // converted, with a default
+```
+
+In a key, every `.` of the setting name becomes `:` ([section 9](#9-setting-names-and-how-values-appear)). Read the value again each
+time you need it. A value that you copied into a variable or field at start does not change.
+
+### All values
+
+```csharp
+foreach (var (key, value) in serviceOnly.AsEnumerable().Where(kv => kv.Value is not null).OrderBy(kv => kv.Key))
+    Console.WriteLine($"{key} = {value}");
+```
+
+`AsEnumerable()` also returns the sections themselves (for example `Sample`) with a null value; the `Where` removes them. A list or a
+json value appears as several keys (`Mail:Domains:0`, `Mail:Domains:1`). Use `serviceOnly.GetSection("Billing").AsEnumerable()` for
+one section only.
+
+### What changed, from which value to which
+
+The client tells you **that** something changed, not what. Keep a copy of the values and compare it with the new ones. This is
+step 6 of the program in [section 4](#4-console-applications-and-workers):
+
+```csharp
+var previous = Snapshot(serviceOnly);
+using var subscription = ChangeToken.OnChange(serviceOnly.GetReloadToken, () =>
+{
+    var current = Snapshot(serviceOnly);
+    foreach (var key in previous.Keys.Union(current.Keys, StringComparer.OrdinalIgnoreCase).Order())
+    {
+        previous.TryGetValue(key, out var oldValue);
+        current.TryGetValue(key, out var newValue);
+        if (oldValue is null) Console.WriteLine($"Added:   {key} = {newValue}");
+        else if (newValue is null) Console.WriteLine($"Removed: {key} (was {oldValue})");
+        else if (oldValue != newValue) Console.WriteLine($"Changed: {key}: {oldValue} -> {newValue}");
+    }
+    previous = current;
+});
+
+static Dictionary<string, string> Snapshot(IConfiguration config) =>
+    config.AsEnumerable().Where(kv => kv.Value is not null)
+          .ToDictionary(kv => kv.Key, kv => kv.Value!, StringComparer.OrdinalIgnoreCase);
+```
+
+- Subscribe to the **pair's own** configuration, as here. Then only changes from the service are compared, and a key from a vault or a
+  local file never shows up.
+- The callback runs on the client's background thread, once for each update. A group save or a rollback is one update with all its changes.
+- Keep the callback short. Do slow work (writing to a database, calling another service) elsewhere.
+- Keys are compared ignoring case, like all .NET configuration.
+- **Do not log values in production** if some settings hold passwords or other secrets. Log the key name only, for example
+  `Changed: {key}`. The client itself never logs values.
+- The subscription returns an `IDisposable`. Dispose it (here: `using var`) when you no longer want to be told.
+
+For typed options, `IOptionsMonitor<T>.OnChange` gives you the new object only. Keep the previous `CurrentValue` yourself if you need
+to compare.
+
+---
+
+## 9. Setting names and how values appear
 
 ### The name rules
 
@@ -374,7 +631,7 @@ and other local sources of the host configuration. (A named pair's own configura
 
 ---
 
-## 8. Startup and startup failure
+## 10. Startup and startup failure
 
 The first snapshot is always read from the service. Nothing is cached on disk. Registration therefore **waits** until the snapshot is loaded:
 
@@ -402,12 +659,12 @@ catch (ConfigurationServiceClientException e)
 }
 ```
 
-`e.Kind` is one of the values in [section 16](#16-troubleshooting). The background work (change stream, polling, token renewal) starts and
+`e.Kind` is one of the values in [section 19](#19-troubleshooting). The background work (change stream, polling, token renewal) starts and
 stops with the host.
 
 ---
 
-## 9. While running: outages
+## 11. While running: outages
 
 - The client listens to a **change stream** (server-sent events). When it is told about a new revision, it reads the new snapshot. Each
   time it reconnects it also checks the current revision, so changes made during a gap are not missed.
@@ -415,15 +672,15 @@ stops with the host.
   change arrives within about that time.
 - If **only the change stream** is refused (401 or 403, also with a fresh token) while reading still works, the pair stays `Healthy` and
   keeps its token. It polls every `FallbackPollInterval`, tries the stream again only every `RevokedRetryInterval` (60 seconds), and logs the
-  warning "change stream refused; polling instead". If reading is refused too, the pair is [revoked](#10-revocation). The stream also waits
+  warning "change stream refused; polling instead". If reading is refused too, the pair is [revoked](#12-revocation). The stream also waits
   `RevokedRetryInterval` before its next try when its answer is not an event stream, has an unexpected status, or when it was refused and the
   fresh-token request or the repeated stream request then fails for a passing reason (for example 503). Polling delivers changes meanwhile.
 - If **reading fails**, the **last valid values stay in use**. The pair reports `Degraded`, and the client keeps retrying every 5 seconds
   (or later, when the server sends `Retry-After`, at most 60 seconds). When the service returns, the client catches up by itself.
 - A malformed snapshot, or one older than the values in use (same epoch, lower number), never replaces them. See
-  [section 12](#12-health-checks) for what each does to the state. After a database restore the operator changes the revision epoch (the first of the two numbers of a revision; it stands for one "life" of the database), and
+  [section 14](#14-health-checks) for what each does to the state. After a database restore the operator changes the revision epoch (the first of the two numbers of a revision; it stands for one "life" of the database), and
   the client accepts the new epoch.
-- A restarted application cannot start during an outage ([section 8](#8-startup-and-startup-failure)).
+- A restarted application cannot start during an outage ([section 10](#10-startup-and-startup-failure)).
 
 Checked on the local stack with the sample application and the API container stopped, then started:
 
@@ -437,7 +694,7 @@ The values are only kept in memory. They are not saved for the next start.
 
 ---
 
-## 10. Revocation
+## 12. Revocation
 
 When access is **definitely** refused, the pair becomes `Revoked`. That means: the token endpoint refuses the credentials, or the API
 answers 401 or 403 twice, the second time with a fresh token. Then:
@@ -446,7 +703,7 @@ answers 401 or 403 twice, the second time with a fresh token. Then:
 - the **last values stay in use**, with no time limit;
 - the health check reports `Unhealthy`;
 - every `RevokedRetryInterval` (60 seconds) the client asks for a fresh token and reads once. When that works, the pair is `Healthy` again
-  and receives everything that changed meanwhile. A [new client secret](#11-rotating-the-client-secret) ends the wait at once.
+  and receives everything that changed meanwhile. A [new client secret](#13-rotating-the-client-secret) ends the wait at once.
 
 If your application must not run on old values after a revocation, act on the health check or on `GetStatus(name).State`. The
 package does not stop your application by itself.
@@ -455,7 +712,7 @@ Revocation is covered by the product's own automated tests. It was not repeated 
 
 ---
 
-## 11. Rotating the client secret
+## 13. Rotating the client secret
 
 A running application takes a new client secret from its configuration. No restart is needed. The package can only follow a source
 that **reloads**. It listens to the reload signal of the host configuration (`builder.Configuration`), looks at the key the pair was
@@ -483,7 +740,7 @@ has the key. When that source is deleted or broken, the leftover becomes active,
 
 ### Examples
 
-**A JSON file** (checked: the sample application reloads its secret from such a file, and the example in section 6 was run with it):
+**A JSON file** (checked: the sample application reloads its secret from such a file, and the example in section 7 was run with it):
 
 ```csharp
 var builder = Host.CreateApplicationBuilder(args);
@@ -532,7 +789,7 @@ volumes:
 - The file content is the secret. Do not add a line break at its end.
 - For a named pair, name the file after its section, for example `Pairs__Acme__ClientSecret`.
 
-**Azure Key Vault** (documentation only; the package has no Azure dependency, see [section 15](#15-azure-key-vault-add-on)):
+**Azure Key Vault** (documentation only; the package has no Azure dependency, see [section 17](#17-azure-key-vault-add-on)):
 
 ```csharp
 using Azure.Extensions.AspNetCore.Configuration.Secrets;
@@ -584,7 +841,7 @@ shows how: [samples/ConfigurationService.Client.Sample/README.md](../../samples/
 
 ---
 
-## 12. Health checks
+## 14. Health checks
 
 One check per pair is registered automatically, tagged `configuration-service`. Its name is `configuration-service` for the host pair and
 `configuration-service:{pairName}` for named pairs.
@@ -609,7 +866,7 @@ change the state either; `sseConnected` is then false.
 
 The check data holds `state`, `revision`, `cacheAgeSeconds` (time since the last successful read), `lastError` and `sseConnected`. It never
 holds values, key names or credentials. You decide where to show it, for example in an ASP.NET Core readiness endpoint (this line is part of
-the example in section 6, and it answered `Healthy` against the local stack):
+the example in section 7, and it answered `Healthy` against the local stack):
 
 ```csharp
 app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = check => check.Tags.Contains("configuration-service") });
@@ -627,7 +884,7 @@ ConfigurationServicePairStatus status = pairs.GetStatus("");   // "" is the host
 
 ---
 
-## 13. Metrics
+## 15. Metrics
 
 The meter is `ConfigurationService.Client`. For OpenTelemetry, call `AddMeter("ConfigurationService.Client")` (needs the OpenTelemetry
 packages in your application; not compiled for this manual). The tag `pair` is the pair name, empty for the host pair.
@@ -644,7 +901,7 @@ Useful alerts: `state` = 3, or `snapshot_age` growing beyond a few minutes.
 
 ---
 
-## 14. Logging
+## 16. Logging
 
 Logs use the category `ConfigurationService.Client`, from the moment the host starts. (Failures before that are the startup
 exception.) The host pair is named `(host)` in log messages; its metric tag is empty.
@@ -671,7 +928,7 @@ category is not filtered out (the sample application shows them at `Information`
 
 ---
 
-## 15. Azure Key Vault (add-on)
+## 17. Azure Key Vault (add-on)
 
 The package has no Azure dependency. Because the secret comes from normal .NET configuration, the Key Vault configuration provider can
 supply it. Add these packages **to your application**:
@@ -689,7 +946,7 @@ builder.Configuration.AddAzureKeyVault(new Uri("https://my-vault.vault.azure.net
 builder.AddConfigurationService();          // after the vault, so the secret is there
 ```
 
-To follow a rotated secret, set `ReloadInterval` ([section 11](#11-rotating-the-client-secret)).
+To follow a rotated secret, set `ReloadInterval` ([section 13](#13-rotating-the-client-secret)).
 
 Name the vault secret after the configuration key, with `--` for `:`:
 
@@ -702,13 +959,62 @@ This example is documentation only. It is not part of the package or its tests, 
 
 ---
 
-## 16. Troubleshooting
+## 18. Tests and local development without the service
+
+The client needs the service and Keycloak at startup ([section 10](#10-startup-and-startup-failure)). Your unit tests and, at times,
+your own machine do not have them. The client puts its values into normal .NET configuration, so you can give the same keys from
+another source instead.
+
+**Unit tests.** Do not call `AddConfigurationService` in a unit test. Write your code against `IConfiguration` or `IOptions…<T>`, and
+give it the values in memory:
+
+```csharp
+var configuration = new ConfigurationBuilder()
+    .AddInMemoryCollection(new Dictionary<string, string?>
+    {
+        ["Billing:TimeoutSeconds"] = "45",
+        ["Billing:AllowedDomains:0"] = "a.example",
+    })
+    .Build();
+```
+
+**Running without the service.** Add a switch of your own and register the client only when it is on:
+
+```csharp
+if (builder.Configuration.GetValue("UseConfigurationService", true))
+    builder.AddConfigurationService();
+```
+
+Turn it off on your machine only, for example in `appsettings.Development.json` (which the host reads when `DOTNET_ENVIRONMENT` is
+`Development`), and put the settings you need in the same file:
+
+```json
+{
+  "UseConfigurationService": false,
+  "Billing": { "TimeoutSeconds": 45 }
+}
+```
+
+When the client is not registered, `IConfigurationServicePairs` and the health check are not registered either. Code that asks for them
+with `GetRequiredService` fails, so use `GetService` and check for null there. Keep the switch on by default, as above, so that a
+missing setting in production never turns the service off without anyone noticing.
+
+**Integration tests against a real service.** Use a test pair with its own Keycloak client and secret, never a production one. The
+[manuals start page](README.md) shows how to run the whole stack on a developer machine.
+
+---
+
+## 19. Troubleshooting
 
 | What you see | Likely cause | What to do |
 |---|---|---|
+| `Host` or `HostApplicationBuilderSettings` is unknown (CS0103, CS0246) | a console project does not reference the host | `dotnet add package Microsoft.Extensions.Hosting` and `using Microsoft.Extensions.Hosting;` ([section 4](#4-console-applications-and-workers)) |
+| `AddConfigurationService` is unknown on a `ConfigurationBuilder` | the client needs a host builder, not a plain configuration builder | use `Host.CreateApplicationBuilder` ([section 4](#4-console-applications-and-workers)) |
+| A console application never sees changes | the host was not started, the program already exited, or the value was copied into a variable at start | call `StartAsync` or `RunAsync`, keep the program running, and read the value again when you need it ([section 4](#4-console-applications-and-workers)) |
+| `InvalidOperationException` naming `ConfigurationService:ApiBaseUrl` or another option, although `appsettings.json` has it | the file is not next to the program, or the host looks in the current folder | copy the file to the output (`CopyToOutputDirectory`) and set `ContentRootPath = AppContext.BaseDirectory` |
 | `InvalidOperationException` naming a configuration key | a missing or invalid option, or an `http` address that is not loopback | fix that key; check that its source is added before registration |
 | Kind `TokenRefused` | wrong client id or secret, disabled client, or a scope that is not allowed | check the Keycloak client and the secret; a corrected secret in a reloading source is used within seconds, otherwise restart |
-| A new secret in the source is not picked up (no "client secret changed" line) | the source does not reload (environment variable, command line, `reloadOnChange` off, `subPath` mount, mounted files on Linux without `DOTNET_USE_POLLING_FILE_WATCHER=true`, no `ReloadInterval`), a later source defines the same key, or the secret was set in code | see [section 11](#11-rotating-the-client-secret) |
+| A new secret in the source is not picked up (no "client secret changed" line) | the source does not reload (environment variable, command line, `reloadOnChange` off, `subPath` mount, mounted files on Linux without `DOTNET_USE_POLLING_FILE_WATCHER=true`, no `ReloadInterval`), a later source defines the same key, or the secret was set in code | see [section 13](#13-rotating-the-client-secret) |
 | Warning "client secret is missing or empty in configuration" | the key was removed or emptied, or its source lost its content | restore the value; the previous secret is used meanwhile |
 | Warning "configuration key ... changed; it applies after a restart" | an option other than the secret changed | restart the application to apply it |
 | Kind `AccessDenied` | the service account is not registered or was deactivated, or the token has the wrong audience or scope | check the registry entry of the pair (admin UI, Registry) and the client scopes |
@@ -722,7 +1028,7 @@ This example is documentation only. It is not part of the package or its tests, 
 | `sseConnected` is false while the state is `Healthy` | a proxy buffers or cuts the change stream; polling covers it | turn off response buffering for `/v1/runtime/changes`, and allow idle times above the 15 second heartbeat |
 | Warning "change stream refused; polling instead" | something refuses `/v1/runtime/changes` only, often a proxy or gateway rule | allow the route with the same authorization as `/v1/runtime/configuration` |
 | A list option keeps its default | the list is empty or not set | empty lists count as missing |
-| A list or dictionary holds entries the service does not have | a local source defines the same list or dictionary | remove it from the local sources ([why](#7-setting-names-and-how-values-appear)) |
+| A list or dictionary holds entries the service does not have | a local source defines the same list or dictionary | remove it from the local sources ([why](#9-setting-names-and-how-values-appear)) |
 | An option does not change | it is read through `IOptions<T>`, or a later configuration source overrides the service | use `IOptionsMonitor<T>`; check the order of sources |
 | A key that exists in the service is missing in the application | the key has no value at any of the four levels for your pair, or the key is retired | open the admin UI, select the pair, and look at where the value comes from ([service manual](service-manual.md), section 2) |
 | `AddConfigurationService and AddConfigurationServicePair cannot be used in the same host` | both styles are used | use named pairs only |
@@ -730,32 +1036,46 @@ This example is documentation only. It is not part of the package or its tests, 
 
 ---
 
-## 17. Known limits
+## 20. Known limits
 
 - **No offline start.** Nothing is saved on disk. An application cannot start while the service is down.
 - **One pair, one client.** A host serves either one pair in its own configuration or several named pairs. Never both.
 - **Only the secret reloads.** Other client options need a restart.
 - **Environment variables never reload.** Use a file source for a secret that you want to rotate without a restart.
 - **Revoked pairs keep old values.** There is no time limit. Act on the health check if that is not acceptable.
-- **Lists and dictionaries merge with local sources** ([section 7](#7-setting-names-and-how-values-appear)).
-- **Not tested here:** a Kubernetes cluster, an Azure Key Vault, OpenTelemetry export, and a production environment. Package
-  publishing to a shared feed is not described yet; it will come in a later step. For deployment, see
-  [deploy/README.md](../../deploy/README.md) as it is.
+- **Lists and dictionaries merge with local sources** ([section 9](#9-setting-names-and-how-values-appear)).
+- **Needs a host.** The client works with `Host.CreateApplicationBuilder` and `WebApplication.CreateBuilder`, not with a plain
+  `ConfigurationBuilder` ([section 4](#4-console-applications-and-workers)).
+- **Tells you that something changed, not what.** Compare old and new values yourself ([section 8](#8-reading-values-one-key-all-keys-what-changed)).
+- **Not tested here:** a Kubernetes cluster, an Azure Key Vault, OpenTelemetry export, and a production environment. Publishing the
+  package to a feed is described in the [publishing guide](publishing-nuget.md). For deployment, see
+  [deploy/README.md](../../deploy/README.md).
 
 ---
 
-## 18. How the examples were checked
+## 21. How the examples were checked
 
 On 2026-12-06, from this repository:
 
 - The package was packed with `dotnet pack src/ConfigurationService.Client -c Release` (the output went to a scratch folder instead of
   `local-results/packages`; the result is the same file, now named `Botto.Config.Client.0.2.0.nupkg`).
 - A scratch project that uses the package from that local folder (as in [section 2](#2-install)) was built. Its code is the example of
-  section 6 (one pair, typed options, `OnChange`, health endpoint, a JSON secret file and a KeyPerFile source), and a second project
-  with the code of section 4 (named pairs, keyed `IConfiguration`, `IConfigurationServicePairs`). Both built with 0 errors.
+  section 7 (one pair, typed options, `OnChange`, health endpoint, a JSON secret file and a KeyPerFile source), and a second project
+  with the code of section 5 (named pairs, keyed `IConfiguration`, `IConfigurationServicePairs`). Both built with 0 errors.
 - The first project was **run** against the local stack as the pair billing/acme with the secret in a JSON file. It reported `Healthy`
   on `/health/ready`. A new value of `Billing.TimeoutSeconds` (30 to 45) appeared in `IOptionsMonitor` after a few seconds, and the `OnChange`
   line was logged.
-- The sample application (`samples/ConfigurationService.Client.Sample`) was run for the outage and startup checks in sections 8 and 9.
+- The sample application (`samples/ConfigurationService.Client.Sample`) was run for the outage and startup checks in sections 10 and 11.
 - The second project (several pairs) was only built, not run: the local stack has one consumer client.
 - The Key Vault example and the OpenTelemetry line were not compiled.
+
+On 2026-12-07, for sections 4, 8 and 18:
+
+- The package was packed again in the same way, and a new console project used it from a local folder with the `NuGet.config` of
+  [section 2](#2-install) and the project file of section 4. The program of section 4 and the short examples of sections 8 and 18
+  built with 0 warnings and 0 errors.
+- The program was **run** against the local stack as the pair billing/acme, with the secret in the environment variable
+  `ConfigurationService__ClientSecret`. With `--once` it printed `Sample:Greeting`, listed all values of the pair and exited with code 0.
+  Without it, it kept running. `Sample.MaxItems` was changed from 20 to 21 and back to 20 through the admin API: both lines
+  (`Changed: Sample:MaxItems: 20 -> 21` and `21 -> 20`) appeared within the 8 seconds the check waited after each change.
+- Not tried by hand: stopping with Ctrl+C or SIGTERM (the check ended the process), Azure Key Vault, and the switch of section 18 at run time.

@@ -142,7 +142,7 @@ Open `https://config-ui.example.org` (your UI name) in a browser. You should be 
 
 **Where:** a PC that can reach the API address (the sample is a .NET program; the client manual says what it needs).
 
-The client sample reads two keys for a pair. Follow the "quick start" of the [manuals page](README.md) and the [client manual](client-manual.md) (section 16 lists the error words).
+The client sample reads two keys for a pair. Follow the "quick start" of the [manuals page](README.md) and the [client manual](client-manual.md) (section 19 lists the error words).
 
 **If not:** `401` or `403` from the API: section 6, problem 9. A key that is not found: the pair, the application or the key name is spelled differently (the client manual, section 16, lists the error words).
 

@@ -18,7 +18,7 @@ Applications read them with a small .NET library (the client). Keycloak says who
 | [Service manual](service-manual.md) | Operators and the owner | What the service is, the concepts (tenant, application, pair, scopes, rollback, registry), every setting an operator may change, worked scenarios, known limits |
 | [Keycloak guide](keycloak-guide.md) | Keycloak administrators | Setting up organizations, clients, roles and test users so that sign-in and permissions work |
 | [Admin UI manual](admin-ui-manual.md) | Administrators and editors | How to use the admin UI: find and change settings, groups of changes, history and undo, key definitions, shared grants, registry |
-| [Client manual](client-manual.md) | .NET developers | How to add the NuGet package to an application: registration, typed options, health, outages, secret reload, troubleshooting |
+| [Client manual](client-manual.md) | .NET developers | How to add the NuGet package to an application (web or console): registration, reading values and changes, typed options, health, outages, secret reload, tests, troubleshooting |
 | [Publishing the NuGet package](publishing-nuget.md) | The owner | Version rules, a local dry run, and how to publish to nuget.org, GitHub Packages and Azure DevOps Artifacts |
 | [Deploy to Kubernetes (k3s)](deploy-kubernetes.md) | The owner and operators | The guided scripts first, then the manual commands, Keycloak settings, a fresh test run, troubleshooting, the external nginx example, backup and restore, upgrade. Generic: all addresses are Examples. The scripts are not yet tested on a real cluster |
 | [Postman against a deployed environment](../../postman/README.md#postman-against-a-deployed-environment) | Testers and developers | The environment variables to set, and which requests are not expected to work on a deployed service |
@@ -167,7 +167,7 @@ After that, QA did the quick start and the admin UI steps (sign-in, the keys, th
 | The start script says the stack did not start | Port 4200 or 8080 may be taken (for example by `npm run dev`). Stop the other program and run the script again. |
 | The sign-in page does not open or says the realm is unknown | `DEV_KEYCLOAK_AUTHORITY` in `.env` is missing or wrong. Fix it and run the start script again. |
 | The UI says "No access" | The user has no role. `admin-user` must have the `platform-admin` role (see the [Keycloak guide](keycloak-guide.md)). Editors need the dev switch for organization claims. |
-| The sample stops at start with "could not load its first snapshot" | Read the word in brackets, for example `(TokenRefused)`: wrong secret or client; `(AccessDenied)`: the registry does not know the pair (run step 2); `(Network)`: the API is not running. See the [client manual](client-manual.md), section 16. |
+| The sample stops at start with "could not load its first snapshot" | Read the word in brackets, for example `(TokenRefused)`: wrong secret or client; `(AccessDenied)`: the registry does not know the pair (run step 2); `(Network)`: the API is not running. See the [client manual](client-manual.md), section 19. |
 | The sample shows `(not set)` for the greeting | No value exists at any level for billing/acme. Do step 5. |
 
 ## Known limits
@@ -178,7 +178,7 @@ Each manual ends with its own list of known limits. Read the one that fits your 
 - Keycloak set-up: [Keycloak guide, section 9](keycloak-guide.md#9-known-limits).
 - Admin UI: [admin UI manual, section 17](admin-ui-manual.md#17-known-limits), and the developer list
   [docs/admin-ui/known-issues.md](../admin-ui/known-issues.md).
-- .NET client: [client manual, section 17](client-manual.md#17-known-limits).
+- .NET client: [client manual, section 20](client-manual.md#20-known-limits).
 
 Problems found in the product and the documents while these manuals were written are listed in the
 [service manual, section 9](service-manual.md#9-product-and-doc-inconsistencies-found-while-writing). Nothing in that list is fixed yet.
