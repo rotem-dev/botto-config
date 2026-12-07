@@ -205,7 +205,7 @@ stop_bg() {
       if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then left+=" $port"; fi
     done
     if [[ -n $left ]]; then
-      warn "A port-forward that runs through sudo may still be running (port(s):$left still accept connections). It stops by itself after CS_FORWARD_MAX seconds when 'timeout' exists. To stop it now, run: sudo pkill -f 'port-forward .* <port>:' (use the port number from above). It may also match port-forwards of other users, so check first with: pgrep -af 'port-forward .* <port>:'."
+      warn "A port-forward that runs through sudo may still be running (port(s):$left still accept connections). It stops by itself after CS_FORWARD_MAX seconds when 'timeout' exists. To stop it now, run: sudo pkill -f '[p]ort-forward .* <port>:' (use the port number from above). It may also match port-forwards of other users, so check first with: pgrep -af '[p]ort-forward .* <port>:'."
     fi
   fi
   BG_PIDS=(); BG_SUDO_PORTS=()
