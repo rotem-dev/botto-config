@@ -155,6 +155,40 @@ Run `Acceptance walkthrough` with the Collection Runner (or request by request) 
 - Editor always 403: expected while org claims are off; otherwise check the nested role in the token (`docs/keycloak/README.md`).
 - Walkthrough step fails after an aborted run: set `runSuffix` to empty (collection variable) to start with fresh key names.
 
+## Postman against a deployed environment
+
+Use this when the service runs on a cluster (see `docs/manual/deploy-kubernetes.md`) and you want to call it from Postman. All addresses below are **Examples**.
+
+**Why this section exists:** the environment file in this folder points at the local stack (`http://localhost:8080`, `host.docker.internal`, realm `configuration-dev`). If you only switch the collection and keep that environment, every request goes to your own PC and nothing works. Make a **new** environment.
+
+1. In Postman, duplicate the environment **ConfigurationService local** and rename the copy (Example: `ConfigurationService test`). Do not edit the original, and do not export the copy with values in it.
+2. Set these variables in the copy (the names are the ones in `ConfigurationService.local.postman_environment.json`):
+
+   | Variable | Example value | Notes |
+   |---|---|---|
+   | `baseUrl` | `https://config-api.example.org` | the **API** address (not the UI address). No trailing slash |
+   | `keycloakBaseUrl` | `https://keycloak.example.org` | add the path prefix if your Keycloak has one (for example `/auth`); no `/realms/...`. Postman must reach it, and it must be the **same** address that is in the API's `Authentication__Authority`, or every call is 401 (`iss` mismatch) |
+   | `realm` | `configuration-test` | the realm of that environment |
+   | `consumerClientId` | `billing-acme` | a consumer client of that realm (client_credentials) |
+   | `verifyClientId` | `configuration-verify` | only if that test client exists in the realm. Without it the admin, editor and shared tokens cannot be fetched with the password grant |
+   | `adminUsername`, `editorUsername`, `editorBothUsername`, `sharedUsername` | your test users | only if you use the password-grant requests |
+   | `tenantAlias`, `otherTenantAlias`, `applicationName` | `acme`, `beta`, `billing` | must match the registry of that environment |
+   | `orgClaimsEnabled` | `false` | must mirror the API (it is OFF on test), see below |
+   | `skipSse` | `true` for a run with the Collection Runner | the SSE requests never end on their own |
+
+3. Type the secrets **only in the Current value column** of the copy: `consumerClientSecret`, `adminPassword`, `editorPassword`, `editorBothPassword`, `sharedPassword`. Never in **Initial value** (that is shared or synced), never in an exported file, never in a ticket or a chat. Select the new environment (top right) before you send anything.
+4. Send `Auth (Keycloak) > Consumer token` first. A 200 and a stored `consumerToken` mean the Keycloak address, realm and secret are right. Tokens last 5 minutes: send it again when you get 401.
+5. Then send `Runtime (consumer)` requests: `401` without a token and `200` with it show that the address, the certificate and the issuer are right.
+
+**What is not expected to work on a deployed environment:**
+
+- **`opsUrl` and every request that uses it** (`/health/ready`, `/metrics`, and the `Authorization negatives` request that checks the ops port). The operations port 9090 is **not exposed** by the Ingress or the Services on purpose. Leave `opsUrl` empty or ignore those requests. For a health check on a deployed service use a port-forward (`kubectl port-forward`).
+- **The folder `Editor authorization (organization claims)`, and the editor requests in the acceptance walkthrough that expect 200 or 201.** They need organization claims ON. On a test or production environment `Authorization__OrganizationClaimsEnabled` is **OFF**, so pair editors always get 403. With `orgClaimsEnabled=false` the collection expects exactly that 403, so they pass as "denied". Do not switch the service switch on to make them pass.
+- **Password-grant requests** (admin, editor and shared tokens) need the test-only client `configuration-verify`, which must not exist in production.
+- **The five-second delivery check** and long SSE streams: Postman is not a streaming tool (see above).
+
+**If not:** `Could not get any response` or a certificate error: the DNS name, or the certificate of the load balancer. 401 on every call: an expired token, a different Keycloak address than the API's authority, or the wrong audience. 403 for the consumer: the registry has no active service account for the pair (the registry sync runs every 5 minutes; see `docs/manual/deploy-kubernetes.md`). Requests go to `localhost`: you are still on the local environment.
+
 ## Missing prerequisites
 
 A collection-level pre-request script refuses to send a request whose URL or body still contains an unset id or version variable (`orgIdAcme`, `tenantId`, `applicationId`, `definitionId`, `hiddenDefinitionId`, `serviceAccountId`, `grantId`, `rollbackSourceId`, `rollbackExpected`, `v_global`, `v_application`, `v_tenant`, `v_pair`, `v_pair_prev`, `scratchTenantId`, `scratchApplicationId`, `scratchServiceAccountId`, `edDefId`, `edHiddenDefId`, `rbVisibleDefId`, `rbHiddenDefId`, `rbMixedChangeSetId`). The request is skipped and one failing assertion `PREREQUISITE MISSING: <names>` is reported, so the first broken step is visible instead of a cascade of 400/403/422 answers. (An empty unquoted version such as `expectedVersion: {{v_pair}}` produced invalid JSON and a 400 `invalid_json`.)

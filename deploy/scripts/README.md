@@ -1,7 +1,7 @@
 # deploy/scripts: guided deployment to Kubernetes (k3s)
 
 `configsvc.sh` walks through a deployment of the Configuration Service step by step. It replaces the copy-and-paste
-steps of `docs/manual/deploy-kubernetes.md`. It asks questions, runs `kubectl`, and never prints a password.
+steps of the manual path in `docs/manual/deploy-kubernetes.md` (that guide also has the Keycloak settings, a "Fresh test run" with a second namespace and database, troubleshooting and the nginx example). It asks questions, runs `kubectl`, and never prints a password.
 
 **Not tested on a real cluster.** It was tested only with fake `kubectl`, `curl` and `openssl` programs (see "Tests"). The
 first real run is the first real test. Use `--dry-run` first.
@@ -122,5 +122,6 @@ exposure modes; the test is skipped with a message if there is none. Runs with G
 
 - PostgreSQL must run in the same cluster, as a pod you can `exec` into with `psql` (the image's admin user, local socket or `POSTGRES_PASSWORD`).
   Managed or outside PostgreSQL: create the roles by hand (`deploy/db/create-roles.sql`) and use `secrets`.
-- One kubectl context at a time; there is no rollback command. Rollback and recovery stay as in `docs/manual/deploy-kubernetes.md`.
+- One kubectl context at a time; there is no rollback command. Backup, restore, upgrade and rollback are in `docs/manual/deploy-kubernetes.md`, section 8.
+- A second database on the same PostgreSQL server shares the three roles, and the `database` step then wants to reset their passwords, which breaks the first install. Read "Fresh test run" (section 4 of that guide) first.
 - TLS to PostgreSQL (`SSL Mode`) is not set; Npgsql's default (`Prefer`) applies.

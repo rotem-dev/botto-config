@@ -1,5 +1,5 @@
 # TEST cluster (on-premise, k3s with Traefik). Step-by-step guide: docs/manual/deploy-kubernetes.md.
-# Fill in every placeholder value (the guide, step 10.1, says which value goes into each placeholder; the upper-case words in the values below, and the two image owner and version words in angle brackets) before use; the guide (step 10.1) has a check for it.
+# Fill in every placeholder value (the guide, section 5.4, says which value goes into each placeholder; the scripts in deploy/scripts do it for you in a private overlay; the upper-case words in the values below, and the two image owner and version words in angle brackets) before use; the guide (section 5.4) has a check for it.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: configuration-test            # change it only together with UI_API_UPSTREAM below
@@ -12,7 +12,7 @@ images:
   # whose ghcr.io namespace holds the images (the account that ran the "Release images" workflow) in place of the owner word, and in
   # newTag the release (for example 0.3.0) in place of the version word; or use "digest: sha256:..." instead of newTag.
   # Nothing here names a person on purpose.
-  # Another registry or a local image (guide, section 4, options b and c): change newName (and the tag you built).
+  # Another registry or a local image (guide, section 1, "Other image sources"): change newName (and the tag you built).
   - name: configuration-api
     newName: ghcr.io/<GITHUB_OWNER>/botto-config-api
     newTag: <VERSION>
@@ -43,7 +43,7 @@ configMapGenerator:
       # configuration-api.<namespace>.svc.cluster.local:80  (namespace as above; "cluster.local" is the k3s default)
       - UI_API_UPSTREAM=configuration-api.configuration-test.svc.cluster.local:80
 patches:
-  # No External Secrets Operator on this cluster: the two Secrets are created by hand (guide, section 8).
+  # No External Secrets Operator on this cluster: the two Secrets are created by hand (guide, section 5.3, or deploy/scripts/configsvc.sh secrets).
   - target: {kind: ExternalSecret, name: configuration-db}
     patch: |-
       $patch: delete
@@ -72,10 +72,10 @@ patches:
         value: REPLACE_API_HOST
       - op: replace
         path: /spec/tls/0/secretName
-        value: REPLACE_TLS_SECRET_NAME   # the Let's Encrypt certificate Secret (guide, steps 9.2 and 9.3)
+        value: REPLACE_TLS_SECRET_NAME   # the Let's Encrypt certificate Secret (guide, section 5.6)
       - op: add
         path: /metadata/annotations/traefik.ingress.kubernetes.io~1router.entrypoints
-        value: websecure   # HTTPS only, so tokens never travel over plain HTTP (guide, option D must remove this)
+        value: websecure   # HTTPS only, so tokens never travel over plain HTTP (mode b of the guide removes this)
   - target: {kind: Ingress, name: configuration-admin-ui}
     patch: |-
       - op: replace
@@ -89,11 +89,11 @@ patches:
         value: REPLACE_UI_HOST
       - op: replace
         path: /spec/tls/0/secretName
-        value: REPLACE_TLS_SECRET_NAME   # the Let's Encrypt certificate Secret (guide, steps 9.2 and 9.3)
+        value: REPLACE_TLS_SECRET_NAME   # the Let's Encrypt certificate Secret (guide, section 5.6)
       - op: add
         path: /metadata/annotations
         value:
-          traefik.ingress.kubernetes.io/router.entrypoints: websecure   # HTTPS only (guide, option D must remove this)
+          traefik.ingress.kubernetes.io/router.entrypoints: websecure   # HTTPS only (mode b of the guide removes this)
   # Port 8080 of the API is reachable from the ingress controller: on k3s, Traefik runs in kube-system, not ingress-nginx.
   - target: {kind: NetworkPolicy, name: configuration-api}
     patch: |-

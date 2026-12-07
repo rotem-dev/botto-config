@@ -170,7 +170,7 @@ Do this part first. It is the public home of the package.
    **Way B: Trusted Publishing (no long-lived key).** The workflow asks GitHub for a short proof of identity, and nuget.org gives back a key
    that lasts one hour. No secret is stored. This is described on the Microsoft page
    https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing (read on 2026-12-06). In short:
-   - On nuget.org open your name, then "Trusted Publishing", and add a policy: repository owner (`rotem-dev`), repository (`botto-config`),
+   - On nuget.org open your name, then "Trusted Publishing", and add a policy: repository owner (your GitHub account or organization), repository (`botto-config`),
      workflow file name only (`release-nuget.yml`), and the GitHub "environment" name: set it to `nuget`, so that only the approved publish job can get a key. Choose the scopes and the package glob.
    - In the workflow, the job `publish-nugetorg` needs `permissions: id-token: write`, and a step `uses: NuGet/login` with your nuget.org
      profile name (not your email). That step gives the temporary key, which `dotnet nuget push` then uses. The exact lines are in a
@@ -340,6 +340,13 @@ is not written in the workflows. It comes from `<PackageId>` in the csproj.
 | CI | a pull request, or a push to `main` | build, tests, a packed client package as a downloadable artifact, admin UI checks, image builds. Nothing is published. |
 | Release NuGet | a tag like `v0.3.0` is pushed | pack and publish to the chosen feed |
 | Release NuGet | you run it by hand ("Run workflow") | pack only (a dry run). The package is a downloadable artifact. Nothing is published. |
+
+**One tag starts two workflows.** A tag such as `v0.3.0` also starts "Release images" (see `deploy/README.md`). If you want the images but not the package yet, the NuGet run waits for approval in the environment `nuget`, and rejecting it shows the run as failed (red). That is cosmetic: nothing is published. Options (none is done yet; the full text is in `deploy/README.md`, "Tag noise"):
+1. Separate tag patterns: images on `v*.*.*`, NuGet on `client-v*.*.*` (edit the trigger and the version step, and the tag rules).
+2. NuGet only by hand (`workflow_dispatch` with a `version` input; remove the tag trigger).
+3. One tag; the NuGet workflow skips itself when the repository variable `SKIP_NUGET_RELEASE` is `true` (one line in the `if:` of the job `pack`). The run shows as skipped (grey).
+
+**Recommendation: option 3 now** (smallest change, easy to undo, nothing waits and nothing turns red), then option 1 when the package gets its own version numbers. The red run you have now: leave it, or delete it (Actions tab, the run, the three dots, "Delete workflow run"). Next time, **cancel** the waiting run instead of rejecting it: a cancelled run is grey.
 
 **Settings.** Set the variables as repository variables (Settings, Secrets and variables, Actions, Variables). Set the secrets as **environment
 secrets** (Settings, Environments): `NUGET_API_KEY` and `AZURE_ARTIFACTS_PAT` in the environment `nuget`, and `IMAGE_REGISTRY_PASSWORD` in the environment `images`.

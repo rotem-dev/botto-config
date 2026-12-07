@@ -20,11 +20,13 @@ Applications read them with a small .NET library (the client). Keycloak says who
 | [Admin UI manual](admin-ui-manual.md) | Administrators and editors | How to use the admin UI: find and change settings, groups of changes, history and undo, key definitions, shared grants, registry |
 | [Client manual](client-manual.md) | .NET developers | How to add the NuGet package to an application: registration, typed options, health, outages, secret reload, troubleshooting |
 | [Publishing the NuGet package](publishing-nuget.md) | The owner | Version rules, a local dry run, and how to publish to nuget.org, GitHub Packages and Azure DevOps Artifacts |
-| [Deploy to the test cluster (Kubernetes)](deploy-kubernetes.md) | The owner and operators | Step by step: images, PostgreSQL roles, Secrets, overlay, migrate, API, admin UI, ingress and TLS, backup and restore, upgrade. Not yet tested on a real cluster |
+| [Deploy to Kubernetes (k3s)](deploy-kubernetes.md) | The owner and operators | The guided scripts first, then the manual commands, Keycloak settings, a fresh test run, troubleshooting, the external nginx example, backup and restore, upgrade. Generic: all addresses are Examples. The scripts are not yet tested on a real cluster |
+| [Postman against a deployed environment](../../postman/README.md#postman-against-a-deployed-environment) | Testers and developers | The environment variables to set, and which requests are not expected to work on a deployed service |
 
 Each manual can be read alone. Where one needs another, it links to it.
 
-Deployment: the step-by-step guide for the on-premise test cluster is [deploy-kubernetes.md](deploy-kubernetes.md). The
+Deployment: the guide for a Kubernetes (k3s) cluster is [deploy-kubernetes.md](deploy-kubernetes.md); the guided scripts are described in
+[deploy/scripts/README.md](../../deploy/scripts/README.md). The
 reference notes for images, CI and the manifests are in [deploy/README.md](../../deploy/README.md).
 
 ## Quick start in 15 minutes

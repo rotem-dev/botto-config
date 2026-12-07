@@ -93,7 +93,7 @@ Each image gets two tags: the version (`0.3.0`) and `sha-<12 characters of the c
 The registry comes from the repository variable `IMAGE_REGISTRY` (default `ghcr.io`). For ghcr.io the built-in `GITHUB_TOKEN` is used. For any other registry you **must** set the variable
 `IMAGE_REGISTRY_USERNAME` and the secret `IMAGE_REGISTRY_PASSWORD` (store it as a secret of the environment `images`, not as a repository secret: a repository secret can be read by any workflow on any branch and so bypasses the reviewer gate); the run fails with a clear message if either is empty, and `GITHUB_TOKEN` is never sent to another registry. For ghcr.io the push uses `GITHUB_TOKEN`, so the environment mostly prevents accidents there; the tag ruleset and branch protection matter more.
 
-**Registry decision (owner): GitHub Container Registry (ghcr.io) with public images.** The image path is built from the account that owns the repository (`github.repository_owner`, lower case), so the same workflow serves the owner's personal account and a company organization: no account name is written into the workflow or the manifests (the NuGet package metadata does contain the owner's GitHub account name, `rotem-dev`; that is intended and is not a personal name). The overlay `deploy/k8s/overlays/test` uses the placeholders `ghcr.io/<GITHUB_OWNER>/botto-config-api` and `...-admin-ui` with the tag `<VERSION>`; fill them in (step 10.1 of the Kubernetes guide). The image-name label `org.opencontainers.image.source` points GitHub to the repository, which links each package to it.
+**Registry decision (owner): GitHub Container Registry (ghcr.io) with public images.** The image path is built from the account that owns the repository (`github.repository_owner`, lower case), so the same workflow serves the owner's personal account and a company organization: no account name is written into the workflow or the manifests (only the NuGet package metadata names the repository URL, on purpose). The scripts ask for the image owner and the version and write them into a private overlay (`deploy/k8s/overlays/local-<namespace>/`, git-ignored); the committed overlay `deploy/k8s/overlays/test` keeps the placeholders `ghcr.io/<GITHUB_OWNER>/botto-config-api` and `...-admin-ui` with the tag `<VERSION>`. The image-name label `org.opencontainers.image.source` points GitHub to the repository, which links each package to it.
 
 **Forks.** A private copy that was not made with the GitHub Fork button works as it is. A real GitHub fork skips both release workflows unless you set the repository variable `ALLOW_FORK_RELEASE` to `true`.
 
@@ -109,12 +109,27 @@ Then:
 
 **A copy or fork under another account or organization** (for example the company) does the same, on its own side: it runs the workflow on its own tag (the repository variable `ALLOW_FORK_RELEASE` is needed only for a real GitHub fork), the images land in `ghcr.io/<that account>/...`, and it sets them to Public or keeps them private. Nothing in the repository needs editing for that, except the overlay placeholders on the cluster side.
 
-**How the cluster pulls.** Public images need no secret. For private images (a private fork), create an `imagePullSecret` for `ghcr.io` from a classic personal access token with only `read:packages`, typed at a hidden prompt into a `.dockerconfigjson` file, and attach it to the two service accounts: see the guide, section 4, options (a2) and (b).
+**How the cluster pulls.** Public images need no secret. For private images (a private fork), create an `imagePullSecret` for `ghcr.io` from a classic personal access token with only `read:packages`, typed at a hidden prompt into a `.dockerconfigjson` file, and attach it to the two service accounts: see the guide, section 1, "Other image sources".
 
 Not tested: the workflow has not run on GitHub (no push, no login, no registry). The two Docker builds were run locally and not pushed.
 
+### Tag noise: one tag starts both release workflows
+
+A tag such as `v0.3.0` starts **both** "Release images" and "Release NuGet" (both listen to `v*.*.*`). If you want the images but not the package, the NuGet run waits for approval in the environment `nuget`. When you **reject** it, GitHub shows the run as failed (red). This is cosmetic: nothing was published. Nothing in the workflows was changed for this note.
+
+Options (pick one; none is done yet):
+
+1. **Separate tag patterns.** Images on `v*.*.*`, NuGet on `client-v*.*.*` (for example `client-v1.0.0`). Needs: the trigger and the version step of `release-nuget.yml` (`${GITHUB_REF_NAME#v}` becomes `#client-v`), the tag rule `client-v*` in the environment `nuget` and in the tag ruleset. Best when the package and the service get different version numbers.
+2. **NuGet by hand only.** Remove the tag trigger from `release-nuget.yml`, keep `workflow_dispatch`, and add a `version` input (and let the publish jobs run for it). Nothing starts by itself. Costs more edits and a manual step for every package release.
+3. **One tag, and the NuGet workflow skips itself when a repository variable says so.** Add `vars.SKIP_NUGET_RELEASE != 'true'` to the `if:` of the job `pack` (the publish jobs need `pack`, so they are skipped too). Set the variable `SKIP_NUGET_RELEASE` to `true` in Settings, Secrets and variables, Actions, Variables. The run then shows as **skipped (grey)**, not failed. Delete the variable the day you publish the package.
+
+**Recommendation: option 3 now.** It is the smallest change (one line and one variable), it keeps one tag for one release, it is easy to undo, and no approval waits and nothing turns red. When the package gets its own version numbers (after the first real package release), move to option 1.
+
+**The red run you have now:** leave it, or delete it for a clean list (Actions tab, open the run, the three dots, "Delete workflow run"). Until option 3 or 1 is in place, you can **cancel** the waiting NuGet run instead of rejecting it: a cancelled run is grey, not red.
+
 ## Kubernetes layout
-Step-by-step guide for the on-premise test cluster (k3s, one node, Traefik, `local-path` storage; commands are written with `sudo kubectl`, to be run on the node): [docs/manual/deploy-kubernetes.md](../docs/manual/deploy-kubernetes.md). The test overlay holds placeholders for the image owner and version (`<GITHUB_OWNER>`, `<VERSION>`), the host names (`config-ui.<DOMAIN>` and `config-api.<DOMAIN>`, real domain to come), the TLS Secret name (the existing Let's Encrypt certificate, guide steps 9.1 to 9.4) and the Keycloak issuer; its guide step 10.1 has a check that none is left.
+**Guided deployment (k3s):** [deploy/scripts/README.md](scripts/README.md) describes `deploy/scripts/configsvc.sh`, which asks questions, creates the roles, Secrets and a private overlay, and applies it in the right order (migrate first). The step-by-step guide, the nginx example for an external load balancer, backup and restore, and troubleshooting are in [docs/manual/deploy-kubernetes.md](../docs/manual/deploy-kubernetes.md). Both are generic; every address in them is an Example.
+The committed overlay `deploy/k8s/overlays/test` is the model the scripts follow. It holds placeholders for the image owner and version (`<GITHUB_OWNER>`, `<VERSION>`), the host names, the TLS Secret name and the Keycloak issuer. Do not put real values into tracked files; use a private overlay (`deploy/k8s/overlays/local-*/` is git-ignored).
 
 `deploy/k8s/base` (Deployment with 2 replicas, rolling update with zero unavailable, PDB, Service, Ingress, migration Job,
 retention CronJob, ExternalSecret placeholder) and `deploy/k8s/overlays/{dev,test,prod}` (namespace, image
@@ -205,7 +220,7 @@ Dashboards/alerts are not included yet.
 - [ ] Rotate the client secrets used on the dev realm (consumer pair client, registry-sync client and any other confidential client) and the dev test-user passwords. The shared dev test-user password (admin, editor and shared test users of `configuration-dev`) appeared in a local session log on 2026-12-04; the owner decided to change it when the whole product is finished. **Never reuse a dev secret in production**: production secrets are generated for the production realm and stored only in Key Vault or the approved secret store.
 - [ ] `Authorization__OrganizationClaimsEnabled` stays `"false"` in test and production (`base/configmap.yaml`). It is approved for dev only (ADR-0002, 2026-12-03); enabling it elsewhere needs the AC6 evidence (`docs/keycloak/README.md`) and the owner's confirmation of the role and scope names (Q11).
 - [ ] No test-only password-grant client (`configuration-verify`) in the production realm.
-- [ ] PostgreSQL on the k3s cluster (for IT): close the outside `LoadBalancer` port and set the data volume to `Retain`. See `docs/manual/deploy-kubernetes.md`, section 16 and open questions 3 and 4.
+- [ ] PostgreSQL on the k3s cluster (for IT): close the outside `LoadBalancer` port and set the data volume to `Retain`. See `docs/manual/deploy-kubernetes.md`, section 9 (the notes are for IT; nothing is changed by the scripts or the guide).
 
 ## Validation status
 Done locally: `docker build` and run as non-root, `docker compose config`, `kubectl kustomize` for all overlays, full compose startup
