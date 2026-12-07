@@ -10,6 +10,7 @@
 # It must NOT appear in: argv.log (all command lines), the script's stdout and stderr, the private overlay folder,
 # the answers file, or any leftover file in the temp folders.
 set -u
+export CS_TEST_MODE=1   # the scripts honour CS_TTY (a plain file) and CS_SHM_DIR only in test mode
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CS="$HERE/../configsvc.sh"
 REPO=$(cd "$HERE/../../.." && pwd)
@@ -52,7 +53,7 @@ set_state() { mkdir -p "$STUB_DIR/state"; }
 # run_cs ARGS...: runs configsvc.sh with $INPUT on stdin; sets RC, OUT, ERR (file names).
 run_cs() {
   RUN=$((RUN+1)); OUT="$T/out.$RUN"; ERR="$T/err.$RUN"
-  printf '%s' "${INPUT-}" | env PATH="$T/bin:$PATH" CS_TMPBASE="$T/tmp" CS_POLL_INTERVAL=0 \
+  printf '%s' "${INPUT-}" | env PATH="$T/bin:$PATH" CS_TMPBASE="$T/tmp" CS_POLL_INTERVAL=1 \
       CS_NAMESPACE="$NS" KUBECTL=kubectl CS_DB_NAME=cfgtest CS_SECRETS_FROM_STDIN=1 \
       CS_KC_URL=https://auth.example.org/auth CS_KC_REALM=demo CS_IMAGE_OWNER=exampleowner CS_IMAGE_VERSION=0.2.0 \
       CS_UI_HOST=ui.example.org CS_API_HOST=api.example.org CS_EXPOSE_MODE="${MODE:-a}" CS_TLS_SECRET=configuration-tls \
@@ -135,7 +136,9 @@ vt valid_dns1123 configuration-test 0; vt valid_dns1123 Bad_Name 1; vt valid_dns
 vt valid_ident cfg_db1 0; vt valid_ident 1abc 1; vt valid_ident 'a;drop' 1; vt valid_ident 'a"b' 1
 vt valid_hostname api.example.org 0; vt valid_hostname 'a_b.example.org' 1; vt valid_hostname -bad.example.org 1; vt valid_hostname 'a b' 1
 vt valid_ipv4 10.0.0.5 0; vt valid_ipv4 10.0.0.256 1; vt valid_ipv4 10.0.0 1; vt valid_ipv4 a.b.c.d 1
-vt valid_port 8080 0; vt valid_port 0 1; vt valid_port 70000 1; vt valid_port abc 1
+vt valid_port 8080 0; vt valid_port 0 1; vt valid_port 70000 1; vt valid_port abc 1; vt valid_port 08080 1
+vt valid_uint 300 0; vt valid_uint 0 0; vt valid_uint 0300 1; vt valid_uint 08 1; vt valid_replicas 2 0; vt valid_replicas 02 1; vt valid_replicas 21 1
+vt valid_ipv4 010.0.0.5 1; vt valid_ipv4 10.0.0.05 1; vt valid_ipv4 0.0.0.0 0
 vt valid_url https://auth.example.org/auth 0; vt valid_url 'https://a.example.org/x y' 1; vt valid_url "https://a.example.org/\$(x)" 1; vt valid_url ftp://a.example.org 1
 vt valid_password 'SENTINEL-PW-OWNER-1' 0; vt valid_password 'short' 1; vt valid_password 'has;semicolon12345' 1; vt valid_password "has'quote1234567" 1; vt valid_password 'has space 1234567' 1
 
@@ -305,7 +308,7 @@ scan_leaks "simulated failure (EOF at prompt)"
 section "Private folder is removed on TERM and on HUP"
 for SIG in TERM HUP; do
   BASE_STATE; EXTRA_ENV=()
-  ( sleep 6 | env PATH="$T/bin:$PATH" CS_TMPBASE="$T/tmp" CS_POLL_INTERVAL=0 CS_NAMESPACE="$NS" KUBECTL=kubectl CS_DB_NAME=cfgtest CS_SECRETS_FROM_STDIN=1 \
+  ( sleep 6 | env PATH="$T/bin:$PATH" CS_TMPBASE="$T/tmp" CS_POLL_INTERVAL=1 CS_NAMESPACE="$NS" KUBECTL=kubectl CS_DB_NAME=cfgtest CS_SECRETS_FROM_STDIN=1 \
       CS_PG_NS=infra CS_PG_POD=postgres-0 CS_PG_SVC=postgres CS_PG_PORT=5432 CS_PG_ADMIN=app \
       bash "$CS" --yes --answers "$T/answers.env" secrets > "$T/term.out" 2> "$T/term.err" ) &
   BGP=$!
@@ -506,7 +509,7 @@ BASE_STATE; EXTRA_ENV=(CS_DROP_DB=y CS_DB_NAME=cfgtest); printf 'configuration_o
 INPUT=$'\n'"$NS"$'\n\n\n\n\n\nothername\n\n'
 run_cs teardown
 check "typed database name differing from the saved one is refused by default" bash -c "test $RC -ne 0 && ! grep -q 'DROP DATABASE' '$STUB_DIR/log/mutations.log'"
-INPUT=$'\n'"$NS"$'\n\n\n\n\n\ncfgtest\ncfgtest\ndrop-roles\n'
+INPUT=$'\n'"$NS"$'\n\n\n\n\n\ncfgtest\ndrop-db:cfgtest\ndrop-roles\n'
 BASE_STATE; printf 'configuration_owner|t\nconfiguration_api|t\nconfiguration_retention|t\n' > "$STUB_DIR/state/roles"; echo configuration_owner > "$STUB_DIR/state/db_owner"
 run_cs teardown
 check "typing the database name (no default) drops it" grep -q 'sql DROP DATABASE' "$STUB_DIR/log/mutations.log"
@@ -528,30 +531,30 @@ printf 'otherdb
 INPUT=""; EXTRA_ENV=(CS_DROP_DB=y)
 run_cs --yes --confirm "$NS" teardown
 check "without the database name the drop is refused" bash -c "test $RC -ne 0 && ! grep -q 'DROP DATABASE' '$STUB_DIR/log/mutations.log'"
-run_cs --yes --confirm "$NS" --confirm cfgtest teardown
+run_cs --yes --confirm "$NS" --confirm drop-db:cfgtest teardown
 check "typed database name drops the database" grep -q 'sql DROP DATABASE' "$STUB_DIR/log/mutations.log"
 check "roles used by another database are kept" bash -c "! grep -q 'DROP ROLE' '$STUB_DIR/log/mutations.log' && grep -q 'otherdb' '$ERR'"
 BASE_STATE; printf 'configuration_owner|t
 configuration_api|t
 configuration_retention|t
 ' > "$STUB_DIR/state/roles"; echo configuration_owner > "$STUB_DIR/state/db_owner"
-run_cs --yes --confirm "$NS" --confirm cfgtest teardown
+run_cs --yes --confirm "$NS" --confirm drop-db:cfgtest teardown
 check "the database name does not confirm the roles (drop-roles is a separate word)" bash -c "test $RC -eq 0 && grep -q 'sql DROP DATABASE' '$STUB_DIR/log/mutations.log' && ! grep -q 'DROP ROLE' '$STUB_DIR/log/mutations.log'"
 BASE_STATE; printf 'configuration_owner|t\nconfiguration_api|t\nconfiguration_retention|t\n' > "$STUB_DIR/state/roles"; echo configuration_owner > "$STUB_DIR/state/db_owner"
-run_cs --yes --confirm "$NS" --confirm cfgtest --confirm drop-roles teardown
+run_cs --yes --confirm "$NS" --confirm drop-db:cfgtest --confirm drop-roles teardown
 check "unused roles are dropped with drop-roles" bash -c "grep -c 'DROP ROLE' '$STUB_DIR/log/mutations.log' | grep -q 3"
 check "the three DROP ROLE lines run in one transaction" bash -c "f=\$(grep -l 'DROP ROLE' '$STUB_DIR'/log/stdin.* | head -1); [[ -n \$f ]] && [[ \$(grep -n -x 'BEGIN;' \"\$f\" | cut -d: -f1) -lt \$(grep -n 'DROP ROLE' \"\$f\" | head -1 | cut -d: -f1) ]] && [[ \$(grep -n -x 'COMMIT;' \"\$f\" | cut -d: -f1) -gt \$(grep -n 'DROP ROLE' \"\$f\" | tail -1 | cut -d: -f1) ]]"
 check "other-database query covers database-level grants (shared dependencies)" grep -q "s.dbid = 0 AND s.classid = 'pg_database'::regclass" "$HERE/../lib/database.sh"
 # a database that configuration_owner does not own: refused, unless the second word is given
 BASE_STATE; printf 'configuration_owner|t\nconfiguration_api|t\nconfiguration_retention|t\n' > "$STUB_DIR/state/roles"; echo someone_else > "$STUB_DIR/state/db_owner"
-run_cs --yes --confirm "$NS" --confirm cfgtest --confirm drop-roles teardown
+run_cs --yes --confirm "$NS" --confirm drop-db:cfgtest --confirm drop-roles teardown
 check "a database owned by someone else is not dropped without drop-foreign-db" bash -c "test $RC -ne 0 && ! grep -q 'DROP DATABASE' '$STUB_DIR/log/mutations.log' && grep -q 'owned by .someone_else' '$ERR'"
 BASE_STATE; printf 'configuration_owner|t\nconfiguration_api|t\nconfiguration_retention|t\n' > "$STUB_DIR/state/roles"; echo someone_else > "$STUB_DIR/state/db_owner"
-run_cs --yes --confirm "$NS" --confirm cfgtest --confirm drop-foreign-db teardown
+run_cs --yes --confirm "$NS" --confirm drop-db:cfgtest --confirm drop-foreign-db teardown
 check "with drop-foreign-db the foreign database is dropped" grep -q 'sql DROP DATABASE' "$STUB_DIR/log/mutations.log"
 # the database name is checked on every path
 BASE_STATE; EXTRA_ENV=(CS_DROP_DB=y CS_DB_NAME='x;drop'); INPUT=""
-run_cs --yes --confirm "$NS" --confirm 'x;drop' teardown
+run_cs --yes --confirm "$NS" --confirm 'drop-db:x;drop' teardown
 check "teardown with --yes refuses an invalid database name" bash -c "test $RC -ne 0 && ! grep -q 'DROP DATABASE' '$STUB_DIR/log/mutations.log'"
 EXTRA_ENV=(CS_DROP_DB=y)
 scan_leaks "teardown"
@@ -592,8 +595,8 @@ section "Private folder: /dev/shm that cannot be used falls back to the temp fol
 mkdir -p "$T/fakeshm" "$T/tmp2"
 SECOUT=$( ( source "$HERE/../lib/common.sh"; unset CS_TMPBASE; CS_SHM_DIR="$T/fakeshm"; TMPDIR="$T/tmp2"
   mktemp() { if [[ ${2:-} == "$T/fakeshm"/* ]]; then return 1; fi; command mktemp "$@"; }
-  init_secdir 2>"$T/shm.err"; printf '%s|%s' "$SECDIR" "$SECDIR_IN_MEMORY" ) )
-check "mktemp failing in the shm folder: the private folder is made in TMPDIR" bash -c "[[ '$SECOUT' == '$T/tmp2/configsvc.'*'|0' ]]"
+  init_secdir 2>"$T/shm.err"; printf '%s' "$SECDIR" ) )
+check "mktemp failing in the shm folder: the private folder is made in TMPDIR" bash -c "[[ '$SECOUT' == '$T/tmp2/configsvc.'* ]]"
 check "the warning says the folder is not memory" grep -q 'not memory' "$T/shm.err"
 rm -rf "$T/fakeshm" "$T/tmp2" "$T/shm.err"
 
@@ -606,17 +609,102 @@ run_cs --yes overlay; EXTRA_ENV=(CS_UI_HOST=bad_host.example.org); run_cs --yes 
 check "invalid host name refused" test "$RC" -ne 0
 EXTRA_ENV=(CS_DB_NAME='x;drop'); run_cs --yes database
 check "invalid database name refused" test "$RC" -ne 0
-for kv in CS_POLL_INTERVAL=abc CS_MIGRATE_TIMEOUT='1;2' CS_ROLLOUT_TIMEOUT=x CS_INGRESS_NS=Bad_NS CS_PG_CONTAINER='a b'; do
+for kv in CS_POLL_INTERVAL=abc CS_POLL_INTERVAL=0 CS_POLL_INTERVAL=01 CS_ROLLOUT_TIMEOUT=0300 CS_MIGRATE_TIMEOUT=08 CS_MIGRATE_TIMEOUT='1;2' CS_ROLLOUT_TIMEOUT=x CS_INGRESS_NS=Bad_NS CS_PG_CONTAINER='a b'; do
   EXTRA_ENV=("$kv"); run_cs --yes namespace
   check "env-only value refused: ${kv%%=*}" test "$RC" -ne 0
 done
-EXTRA_ENV=(CS_ROLLOUT_TIMEOUT=300s CS_MIGRATE_TIMEOUT=300 CS_INGRESS_NS=kube-system); run_cs --yes namespace
+EXTRA_ENV=(CS_ROLLOUT_TIMEOUT=300s CS_MIGRATE_TIMEOUT=300s CS_INGRESS_NS=kube-system); run_cs --yes namespace
 check "valid env-only values accepted (300s, 300, a namespace name)" test "$RC" -eq 0
 EXTRA_ENV=(); MODE=c; EXTRA_ENV=(CS_LB_IP=10.0.0.999); run_cs --yes overlay
 check "invalid IP refused" test "$RC" -ne 0
 EXTRA_ENV=(CS_UI_PORT=8082 CS_API_PORT=8082); run_cs --yes overlay
 check "equal ports refused" test "$RC" -ne 0
 MODE=$DEFMODE; EXTRA_ENV=()
+
+
+# ============================================================================================================
+section "Review round 2: sudo and setsid, background jobs, test hooks, TLS names, mode c node ports, confirm words"
+# -- N1: a port-forward through sudo must not use setsid (it drops the terminal that sudo's credential cache needs)
+reset_cluster; set_state
+( export PATH="$T/bin:$PATH" STUB_DIR; source "$HERE/../lib/common.sh"; KC=(sudo kubectl)
+  start_bg "${KC[@]}" -n x port-forward deployment/a 1:2; sleep 1; stop_bg ) >/dev/null 2>&1
+check "start_bg: a sudo kubectl command does not go through setsid" bash -c "[[ ! -s '$STUB_DIR/log/setsid.log' ]] && grep -q 'sudo kubectl -n x port-forward' '$STUB_DIR/log/sudo.log'"
+check "stop_bg stopped the sudo port-forward" bash -c "n=0; while read -r p; do kill -0 \"\$p\" 2>/dev/null && n=\$((n+1)); done < '$STUB_DIR/log/pf.pids'; [[ \$n -eq 0 ]]"
+reset_cluster; set_state
+( export PATH="$T/bin:$PATH" STUB_DIR; source "$HERE/../lib/common.sh"; KC=(kubectl)
+  start_bg "${KC[@]}" -n x port-forward deployment/a 1:2; sleep 1; stop_bg ) >/dev/null 2>&1
+check "start_bg: a plain kubectl command still uses setsid" grep -q 'setsid kubectl -n x port-forward' "$STUB_DIR/log/setsid.log"
+check "stub sudo refuses to run under setsid (as real sudo loses its terminal)" bash -c "STUB_DIR='$STUB_DIR' STUB_VIA_SETSID=1 '$T/bin/sudo' true 2>&1 | grep -q 'terminal is required'"
+# verify through "sudo kubectl"
+BASE_STATE; INPUT=""; EXTRA_ENV=(KUBECTL="sudo kubectl" CS_VERIFY_TOKEN=n CS_VERIFY_PUBLIC=n)
+run_cs --yes verify
+check "verify with sudo kubectl passes and starts no setsid port-forward" bash -c "test $RC -eq 0 && grep -q 'sudo -n true' '$STUB_DIR/log/sudo.log' && grep -q 'port-forward' '$STUB_DIR/log/sudo.log' && ! grep -qs 'port-forward' '$STUB_DIR/log/setsid.log'"
+BASE_STATE; EXTRA_ENV=(KUBECTL="sudo kubectl" STUB_SUDO_FAIL=1 CS_VERIFY_TOKEN=n CS_VERIFY_PUBLIC=n)
+run_cs --yes verify
+check "verify stops with 'sudo -v' advice when sudo needs a password" bash -c "test $RC -ne 0 && grep -q 'sudo -v' '$ERR' && ! grep -q 'port-forward' '$STUB_DIR/log/argv.log'"
+EXTRA_ENV=()
+# -- N3: stop_bg signals only running jobs of this shell
+UNREL=$(bash -c 'sleep 30 >/dev/null 2>&1 & echo $!')
+( source "$HERE/../lib/common.sh"; BG_PIDS=("$UNREL"); stop_bg ) >/dev/null 2>&1
+check "stop_bg leaves a pid alone that is not a running job of this shell" bash -c "kill -0 $UNREL"
+kill "$UNREL" 2>/dev/null; true
+# -- N4/N5: test hooks only in test mode
+printf 'x\n' > "$T/plain.tty"
+check "CS_TTY: a plain file is ignored outside test mode" bash -c "[[ \$(env -u CS_TEST_MODE CS_TTY='$T/plain.tty' bash -c 'source \"$HERE/../lib/common.sh\"; secret_tty' 2>/dev/null) == /dev/tty ]]"
+check "CS_TTY: a plain file is honoured in test mode" bash -c "[[ \$(CS_TEST_MODE=1 CS_TTY='$T/plain.tty' bash -c 'source \"$HERE/../lib/common.sh\"; secret_tty' 2>/dev/null) == '$T/plain.tty' ]]"
+check "CS_TTY: a character device is honoured outside test mode" bash -c "[[ \$(env -u CS_TEST_MODE CS_TTY=/dev/null bash -c 'source \"$HERE/../lib/common.sh\"; secret_tty' 2>/dev/null) == /dev/null ]]"
+mkdir -p "$T/fakeshm3" "$T/tmp3"
+SHMOUT=$(env -u CS_TEST_MODE -u CS_TMPBASE CS_SHM_DIR="$T/fakeshm3" TMPDIR="$T/tmp3" bash -c 'source "$1/../lib/common.sh"; init_secdir 2>/dev/null; printf "%s" "$SECDIR"; rm -rf "$SECDIR"' _ "$HERE")
+check "CS_SHM_DIR is ignored outside test mode" bash -c "[[ '$SHMOUT' != '$T/fakeshm3'/* && -n '$SHMOUT' ]]"
+rm -rf "$T/fakeshm3" "$T/tmp3" "$T/plain.tty"
+# -- TLS names
+source "$HERE/../lib/deploy.sh"
+htest() { local want=$3 got=1; host_in_cert "$1" "$2" && got=0; if [[ $got == "$want" ]]; then ok "host_in_cert '$1' in '$2'"; else bad "host_in_cert '$1' in '$2' (want $want)"; fi; }
+htest localhost "DNS:*.example.org" 1
+htest localhost "DNS:localhost" 0
+htest ui.example.org "DNS:*.example.org" 0
+htest UI.Example.ORG "DNS:ui.example.org" 0
+htest ui.example.org "DNS:*.EXAMPLE.org, DNS:other.org" 0
+htest a.b.example.org "DNS:*.example.org" 1
+htest example.org "DNS:*.example.org" 1
+# -- M6: reused values are validated before YAML is written
+BASE_STATE; INPUT=""; MODE=$DEFMODE; EXTRA_ENV=(); run_cs --yes overlay
+cp "$OVL/kustomization.yaml" "$T/kust.before" 2>/dev/null
+EXTRA_ENV=(CS_KC_REALM='a"b'); run_cs --yes expose
+check "expose refuses a bad reused value (realm with a quote) and leaves the overlay alone" bash -c "test $RC -ne 0 && grep -q CS_KC_REALM '$ERR' && cmp -s '$OVL/kustomization.yaml' '$T/kust.before'"
+EXTRA_ENV=(CS_IMAGE_VERSION='1.0"x'); run_cs --yes expose
+check "expose refuses a bad image version" test "$RC" -ne 0
+EXTRA_ENV=(CS_KC_URL='https://auth.example.org/x"y' CS_VERIFY_TOKEN=n CS_VERIFY_PUBLIC=n); run_cs --yes verify
+check "verify refuses a bad CS_KC_URL" bash -c "test $RC -ne 0 && grep -q CS_KC_URL '$ERR'"
+EXTRA_ENV=(CS_KC_URL='HTTP://auth.example.org/auth' CS_VERIFY_TOKEN=n CS_VERIFY_PUBLIC=n); run_cs --yes verify
+check "verify refuses an upper-case scheme (no case trick around the http check)" test "$RC" -ne 0
+EXTRA_ENV=(CS_KC_REALM='a b' CS_VERIFY_TOKEN=n CS_VERIFY_PUBLIC=n); run_cs --yes verify
+check "verify refuses a bad CS_KC_REALM" test "$RC" -ne 0
+EXTRA_ENV=(CS_VERIFY_TOKEN=y CS_TOKEN_CLIENT_ID=demo-client CS_VERIFY_PUBLIC=n); INPUT=$'SENTINEL-HTTPS-CLIENT-SECRET\n'; BASE_STATE; run_cs --yes verify
+check "the token curl is limited to https (--proto =https)" bash -c "grep 'openid-connect/token' '$STUB_DIR/log/argv.log' | grep -q -- '--proto =https'"
+EXTRA_ENV=(CS_KC_URL=http://auth.example.org/auth CS_VERIFY_TOKEN=y CS_TOKEN_CLIENT_ID=demo-client CS_VERIFY_PUBLIC=n CS_TOKEN_OVER_HTTP=y); INPUT=$'SENTINEL-HTTP-CLIENT-SECRET\n'; BASE_STATE; run_cs --yes verify
+check "with the http override the token curl has no --proto limit" bash -c "grep 'openid-connect/token' '$STUB_DIR/log/argv.log' | grep -qv -- '--proto'"
+scan_leaks "round 2 token tests"
+# -- N2: mode c prints the allocated node ports
+BASE_STATE; INPUT=""; MODE=c; EXTRA_ENV=(); run_cs --yes overlay; run_cs --yes expose
+check "mode c: expose prints the allocated node ports" bash -c "grep -q 'configuration-api-lb 31234' '$OUT' && grep -q 'configuration-admin-ui-lb 31567' '$OUT'"
+check "mode c: the advice names the node port range and the load balancer" bash -c "grep -q '30000-32767' '$OUT' && grep -q 'NodePort' '$OUT' && grep -q 'allocateLoadBalancerNodePorts: false' '$OUT' && grep -q 'Not tested' '$OUT'"
+check "mode c: allocateLoadBalancerNodePorts is not set in the overlay" bash -c "! grep -rq 'allocateLoadBalancerNodePorts: false' '$OVL' | true; ! grep -qE '^ *allocateLoadBalancerNodePorts' '$OVL/exposure-lb.yaml'"
+MODE=$DEFMODE
+# -- M5: separate confirm words
+BASE_STATE; printf 'configuration_owner|t\nconfiguration_api|t\nconfiguration_retention|t\n' > "$STUB_DIR/state/roles"; echo configuration_owner > "$STUB_DIR/state/db_owner"
+INPUT=""; EXTRA_ENV=(CS_DROP_DB=y)
+run_cs --yes --confirm "$NS" --confirm cfgtest teardown
+check "the bare database name no longer confirms the database drop" bash -c "test $RC -ne 0 && ! grep -q 'DROP DATABASE' '$STUB_DIR/log/mutations.log'"
+BASE_STATE; printf 'configuration_owner|t\nconfiguration_api|t\nconfiguration_retention|t\n' > "$STUB_DIR/state/roles"; echo configuration_owner > "$STUB_DIR/state/db_owner"
+EXTRA_ENV=(CS_DROP_DB=y CS_DB_NAME=cfgtest)
+run_cs --yes --confirm cfgtest teardown
+check "one word equal to the namespace and the database name covers neither (namespace here has another name)" test "$RC" -ne 0
+BASE_STATE; printf 'configuration_owner|t\nconfiguration_api|t\nconfiguration_retention|t\n' > "$STUB_DIR/state/roles"; echo configuration_owner > "$STUB_DIR/state/db_owner"
+EXTRA_ENV=(CS_DROP_DB=y STUB_FAIL_DROPROLE=1)
+run_cs --yes --confirm "$NS" --confirm drop-db:cfgtest --confirm drop-roles teardown
+check "a failed DROP ROLE says nothing was dropped (rolled back)" bash -c "test $RC -ne 0 && grep -q 'Nothing was dropped (the transaction was rolled back)' '$ERR'"
+EXTRA_ENV=()
 
 # ============================================================================================================
 section "Summary"

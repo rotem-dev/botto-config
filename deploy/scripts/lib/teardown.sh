@@ -9,7 +9,7 @@ configsvc.sh teardown
   text names the kube context so you can see which cluster you are about to change.
   Optionally drops the database and the three roles. Each destructive step has its own typed word:
     the namespace name          deletes the namespace
-    the database name           drops the database
+    drop-db:<database name>     drops the database (the name may equal the namespace name: one word never covers two actions)
     drop-foreign-db             only if the database is NOT owned by configuration_owner (then it was not made by this tool)
     drop-roles                  drops the three roles
   The roles are shared by every database on that server that uses them: they are dropped only if a query finds no
@@ -55,7 +55,7 @@ cmd_teardown() {
     valid_ident "$CS_DB_NAME" || die "That is not a valid database name."
     init_secdir
     local r users
-    if confirm_name "This drops the database $CS_DB_NAME and all its data. It cannot be undone." "$CS_DB_NAME"; then
+    if confirm_name "This drops the database $CS_DB_NAME and all its data. It cannot be undone." "drop-db:$CS_DB_NAME"; then
       owner=$(pg_query postgres "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = '$CS_DB_NAME'") || die "Could not read the owner of the database $CS_DB_NAME. Nothing was dropped."
       owner=${owner%$'\r'}
       if [[ -z $owner ]]; then
@@ -78,7 +78,7 @@ cmd_teardown() {
       local sql="BEGIN;"$'\n'
       for r in "${DB_ROLES[@]}"; do sql+="DROP ROLE IF EXISTS \"$r\";"$'\n'; done
       sql+="COMMIT;"$'\n'
-      pg_apply_sql postgres "$sql"
+      pg_apply_sql postgres "$sql" || die "The roles were not dropped. Nothing was dropped (the transaction was rolled back)."
     else
       say "The roles were kept."
     fi

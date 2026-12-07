@@ -30,9 +30,9 @@ hash of each database password (see "Setting passwords"); without it the script 
 | `secrets` | Creates or replaces `configuration-db` (three connection strings) and `configuration-keycloak-sync` (the registry-sync client secret, hidden). |
 | `overlay` | Asks for Keycloak, images, hosts and the exposure mode. Writes the private overlay `deploy/k8s/overlays/local-<namespace>/`, renders it and shows kinds, names, images and hosts. Offers a Keycloak check from inside the cluster. Prints the Keycloak client settings. |
 | `deploy` | Shows the summary and asks. Deletes the old migrate Job, applies part 1 (`-l 'app.kubernetes.io/component notin (api,ui,cron)'`), waits for the migrate Job and shows its logs, applies the rest, waits for the rollouts, starts the first registry sync and shows its logs. |
-| `expose` | Mode `a`: Traefik Ingress with a TLS secret made from your certificate and key files. Mode `b`: Traefik Ingress, plain http, behind a load balancer that ends TLS. Mode `c`: two `LoadBalancer` Services (k3s ServiceLB) limited to the load balancer with `loadBalancerSourceRanges: ["<load balancer IP>/32"]`, and a NetworkPolicy rule for the load balancer IP/32 and the node IP/32 (a second layer); prints an nginx upstream hint. Read "Exposure notes" first: the two ports are plain http on every node address (**Not tested**). Asks the ingress class (default `traefik`). For mode `a` the certificate is checked first, and the overlay is written only after the check passes. |
+| `expose` | Mode `a`: Traefik Ingress with a TLS secret made from your certificate and key files. Mode `b`: Traefik Ingress, plain http, behind a load balancer that ends TLS. Mode `c`: two `LoadBalancer` Services (k3s ServiceLB) limited to the load balancer with `loadBalancerSourceRanges: ["<load balancer IP>/32"]`, and a NetworkPolicy rule for the load balancer IP/32 and the node IP/32 (a second layer); prints an nginx upstream hint and the two node ports that Kubernetes allocates. Read "Exposure notes" first: your two ports and those node ports are plain http on every node address (**Not tested**). Asks the ingress class (default `traefik`). For mode `a` the certificate is checked first, and the overlay is written only after the check passes. |
 | `verify` | Health checks through port-forwards, "API answers 401 without a token", optional public check, Keycloak check, optional token test. Prints only status codes. |
-| `teardown` | Deletes the namespace (type its name; the text shows the kube context). Optionally drops the database (type its name; a database that `configuration_owner` does not own also needs the word `drop-foreign-db`) and the roles (type `drop-roles`). The roles are dropped, all three in one transaction, only if no other database uses them. |
+| `teardown` | Deletes the namespace (type its name; the text shows the kube context). Optionally drops the database (type `drop-db:<database name>`; a database that `configuration_owner` does not own also needs the word `drop-foreign-db`) and the roles (type `drop-roles`). The roles are dropped, all three in one transaction, only if no other database uses them. |
 | `all` | Runs `preflight` to `verify` in order and asks before each step. |
 
 Every subcommand has `--help`: `bash deploy/scripts/configsvc.sh database --help`.
@@ -54,11 +54,11 @@ An environment variable with the same name wins over the file. The keys: `KUBECT
 with a clear message if a value is missing. Secrets are still read from the terminal (see "How secrets are handled"). Other switches (all optional):
 `CS_RESET_PASSWORDS=y|n`, `CS_REPLACE_DB_SECRET=y|n`, `CS_REPLACE_SYNC_SECRET=y|n`, `CS_DROP_DB=y|n`, `CS_VERIFY_TOKEN=y|n`,
 `CS_VERIFY_PUBLIC=y|n`, `CS_TOKEN_CLIENT_ID`, `CS_TOKEN_OVER_HTTP=y|n` (the token test refuses an `http://` Keycloak unless this is `y`),
-`CS_MIGRATE_TIMEOUT` and `CS_ROLLOUT_TIMEOUT` (whole seconds, digits only), `CS_POLL_INTERVAL` (whole seconds), `CS_TMPBASE` (folder for the private temp folder),
+`CS_MIGRATE_TIMEOUT` and `CS_ROLLOUT_TIMEOUT` (whole seconds, digits only), `CS_POLL_INTERVAL` (whole seconds, 1 or more), `CS_TMPBASE` (folder for the private temp folder),
 `CS_SECRETS_FROM_STDIN=1` (see below). Values that come only from the environment are checked before use: `CS_INGRESS_NS` and `CS_PG_CONTAINER`
-must be Kubernetes names, the timeouts and the poll interval must be digits only.
+must be Kubernetes names, the timeouts and the poll interval must be digits only, with no leading zero (`300s` is accepted for the two timeouts). `CS_TTY` and `CS_SHM_DIR` are test hooks: they are honoured only with `CS_TEST_MODE=1` (`CS_TTY` also when it is a real terminal device).
 There is no answer for `--yes` on a deletion: pass `--confirm <word>` for each word that may be used. Each destructive step has its own word
-(the namespace name, the database name, `drop-foreign-db`, `drop-roles`, `reset`), so one `--confirm` cannot cover several actions.
+(the namespace name, `drop-db:<database name>`, `drop-foreign-db`, `drop-roles`, `reset`), so one `--confirm` cannot cover several actions. The namespace and the database may both be called `configuration`; that is why the database word has the prefix `drop-db:`.
 
 The image owner has no default. The version defaults to the highest `x.y.z` tag found at `ghcr.io` with the anonymous token
 flow (no login); if that fails you are asked.
@@ -73,7 +73,8 @@ flow (no login); if that fails you are asked.
 - Written only to files (mode 600) in a private folder (mode 700). The folder is in `/dev/shm` (memory) when that works. If there is no
   `/dev/shm`, or a file cannot be made there, it is made in `$TMPDIR` (or `/tmp`) and the script says so: that is a disk, not memory. A trap shreds and
   removes the folder on exit, Ctrl-C, `kill` (TERM) and hangup (HUP). **`kill -9` cannot be trapped**: after it the folder stays (mode 700) and you must remove it by hand
-  (`rm -rf /dev/shm/configsvc.*`, or the same pattern in `$TMPDIR`). The same trap stops the `verify` port-forwards (each in its own process group when `setsid` exists).
+  (`rm -rf /dev/shm/configsvc.*`, or the same pattern in `$TMPDIR`). The same trap stops the `verify` port-forwards (a plain `kubectl` in its own process group when `setsid` exists; with `sudo kubectl` the script does not use `setsid`, because `setsid` removes the terminal that `sudo` needs, and `sudo` passes TERM on to `kubectl`).
+  After `kill -9` the port-forwards may be left running too. Find them with `pgrep -af 'port-forward'` and stop them with `kill <pid>` (use `sudo kill <pid>` for a forward that runs as root). With `sudo kubectl`, run `sudo -v` first: `verify` stops with a message if `sudo -n true` fails, because a background port-forward cannot ask for a password.
 - Never in a command line, never echoed, no `set -x` (`set +x` is the first line of every script, so an inherited trace setting is switched off).
 - Secrets go into the cluster with `kubectl create secret ... --dry-run=client -o yaml | kubectl replace -f -` (or a plain
   `create` the first time). Never `apply`, which would copy the value into an annotation.
@@ -116,7 +117,7 @@ For expose mode `a` the certificate is checked first, with `openssl` and without
 (wildcards count; the subject CN alone is not enough), the certificate is not expired (a warning under 14 days), and the public key hashes of certificate and key match. A key with a passphrase
 is refused (no prompt). Any failure stops before the overlay is written and before the Secret is made.
 
-`teardown` has no default database name: you type it (it is checked on every path, also with `--yes`), and if it differs from the saved answer you must confirm the difference.
+`teardown` has no default database name: you type it (then you confirm with `drop-db:<name>`; it is checked on every path, also with `--yes`), and if it differs from the saved answer you must confirm the difference.
 Before `DROP DATABASE` it reads the database owner: if it is not `configuration_owner`, it needs the extra word `drop-foreign-db`. The roles need their own word `drop-roles`.
 
 ## What the database step creates, and what the migrations do
@@ -135,15 +136,18 @@ On a clean namespace the `overlay` step prints the file it would write, and `dep
 ## Exposure notes
 
 - **Mode `c` is Not tested, and its two ports are plain http on every address of the node.** ServiceLB opens them on the node, not only for the load balancer.
-  Protect them in layers: (1) the Services carry `loadBalancerSourceRanges: ["<load balancer IP>/32"]`; (2) put a **firewall** in front of the node that lets
-  only the load balancer reach those two ports; (3) the API has a NetworkPolicy rule (below). **The UI has no NetworkPolicy**, so for the UI layers 1 and 2 are all there is.
+  **Each LoadBalancer Service also gets a NodePort (range 30000-32767) on every node address.** `loadBalancerSourceRanges` does not protect it, and its traffic is
+  rewritten to the node IP, which the NetworkPolicy rule allows. `expose` prints the two allocated node ports.
+  Protect them in layers: (1) the Services carry `loadBalancerSourceRanges: ["<load balancer IP>/32"]`; (2) put a **firewall** in front of the node that blocks your two ports
+  **and** the two allocated node ports (or the whole range 30000-32767) from everyone but the load balancer; (3) the API has a NetworkPolicy rule (below). **The UI has no NetworkPolicy**, so for the UI layers 1 and 2 are all there is.
   Optional: label the nodes that should open the ports with `kubectl label node NODE_NAME svccontroller.k3s.cattle.io/enablelb=true` (replace the whole word NODE_NAME); once any node has this label, ServiceLB
   runs only on labelled nodes.
+  Option to try, **Not tested**: `allocateLoadBalancerNodePorts: false` on the two Services. It may break the ports, because k3s ServiceLB may forward through the NodePort. The scripts do not set it.
 - Mode `c` and the NetworkPolicy rule: kube-router rejects traffic from outside the cluster unless a rule names its source. On the first real run the API refused
   the load balancer until this rule existed, so the generated rule (the load balancer IP/32 and the node IP/32 on port 8080) stays. It is a second layer (defense in depth)
   next to `loadBalancerSourceRanges`, not a replacement for the firewall.
 - Modes `a` and `b` and Traefik v3: recent k3s versions ship Traefik v3, whose entrypoint read timeout defaults to 60 seconds. That may cut the change stream every minute.
-  Applications poll, so nothing breaks. An optional `HelmChartConfig` that sets the timeout to 0 is in the guide (`docs/manual/deploy-kubernetes.md`, section 6, problem 12). **Not tested**; the scripts never apply it.
+  Applications poll, so nothing breaks. An optional `HelmChartConfig` that sets a large finite timeout (3600s) is in the guide (`docs/manual/deploy-kubernetes.md`, section 6, problem 12). **Not tested**; the scripts never apply it.
 - Keycloak: the UI client needs `Valid redirect URIs https://<ui-host>/*`, post logout `https://<ui-host>/*`, Web origins `https://<ui-host>`
   (printed with your host). Without them sign-in fails with `Invalid parameter: redirect_uri`.
 

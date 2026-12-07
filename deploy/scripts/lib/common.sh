@@ -5,7 +5,8 @@
 #   * A secret is never put on a command line, never printed and never traced (no "set -x" anywhere).
 #   * A secret lives only in a variable for a moment, or in a mode-600 file inside a mode-700 directory
 #     (in /dev/shm when it exists). A trap shreds and removes that directory on EXIT, INT, TERM and HUP.
-#     "kill -9" cannot be trapped: after it, the folder (mode 700) stays and must be removed by hand.
+#     "kill -9" cannot be trapped: after it, the folder (mode 700) stays and must be removed by hand, and a
+#     port-forward from "verify" may be left running (find it with: pgrep -af 'port-forward').
 #   * A command that changes state goes through "mut" / "kmut", so --dry-run can print it instead of running it.
 set +x    # also when this file is sourced alone: never trace
 
@@ -16,8 +17,7 @@ ANSWERS_FILE=""     # explicit --answers FILE
 CONFIRMS=()         # --confirm NAME (repeatable): pre-typed confirmation for destructive steps
 KC=()               # the kubectl command as an array (for example: sudo kubectl)
 SECDIR=""           # private secret directory (created on first use)
-BG_PIDS=()          # background processes (port-forward) to stop on exit (each one leads its own process group when setsid exists)
-SECDIR_IN_MEMORY=0  # 1 when the private folder is in /dev/shm
+BG_PIDS=()          # background processes (port-forward) to stop on exit (a plain kubectl leads its own process group when setsid exists)
 CLEAN_POD=""        # "namespace/name" of a short-lived pod that cleanup deletes if it is still there
 
 # The non-secret answers that may be saved to, and loaded from, the answers file. Environment variables win.
@@ -42,20 +42,20 @@ valid_ident()   { [[ $1 =~ ^[a-z_][a-z0-9_]{0,62}$ ]]; }
 valid_hostname() { [[ ${#1} -le 253 && $1 =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$ ]]; }
 valid_ipv4() {
   local ip=$1 o
-  [[ $ip =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+  [[ $ip =~ ^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$ ]] || return 1    # no leading zeros (08 would be octal to some tools)
   local IFS=.
   for o in $ip; do (( 10#$o <= 255 )) || return 1; done
 }
-valid_port() { [[ $1 =~ ^[0-9]{1,5}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
+valid_port() { [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && (( 10#$1 <= 65535 )); }
 valid_word()  { [[ $1 =~ ^[A-Za-z0-9._-]+$ ]]; }                       # realm, client id, version, env name
 valid_owner() { [[ ${#1} -le 39 && $1 =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]; }
 valid_url()   { [[ $1 =~ ^https?://[A-Za-z0-9]([-A-Za-z0-9.]*[A-Za-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]]; }
 valid_path()  { [[ $1 =~ ^[A-Za-z0-9._/~+@:\ -]+$ ]]; }                 # a file path (spaces allowed); never contents
-valid_replicas() { [[ $1 =~ ^[0-9]+$ ]] && (( 10#$1 >= 1 && 10#$1 <= 20 )); }
+valid_replicas() { [[ $1 =~ ^[1-9][0-9]?$ ]] && (( 10#$1 <= 20 )); }
 valid_mode()  { [[ $1 =~ ^[abc]$ ]]; }
 valid_pwmode() { [[ $1 =~ ^[gt]$ ]]; }
 valid_kind()  { [[ $1 =~ ^[A-Za-z]+$ ]]; }
-valid_uint()  { [[ $1 =~ ^[0-9]{1,6}$ ]]; }                              # a plain whole number (seconds, counts)
+valid_uint()  { [[ $1 =~ ^(0|[1-9][0-9]{0,5})$ ]]; }                    # a plain whole number, no leading zero (seconds, counts)
 # A typed password: printable ASCII, 12..128 characters, and none of the characters that break a
 # connection string or a SQL literal: ; = ' " \ and space.
 valid_password() {
@@ -77,9 +77,10 @@ validate_env() {
   local v
   for v in CS_POLL_INTERVAL CS_MIGRATE_TIMEOUT CS_ROLLOUT_TIMEOUT; do
     [[ -z ${!v-} ]] && continue
-    if [[ $v == CS_ROLLOUT_TIMEOUT ]]; then CS_ROLLOUT_TIMEOUT=${CS_ROLLOUT_TIMEOUT%s}; fi    # "300s" is accepted
-    valid_uint "${!v}" || die "$v must be a whole number of seconds (digits only). Got something else."
+    if [[ $v != CS_POLL_INTERVAL ]]; then printf -v "$v" '%s' "${!v%s}"; fi    # "300s" is accepted
+    valid_uint "${!v}" || die "$v must be a whole number of seconds (digits only, no leading zero). Got something else."
   done
+  if [[ -n ${CS_POLL_INTERVAL-} ]] && (( CS_POLL_INTERVAL < 1 )); then die "CS_POLL_INTERVAL must be 1 or more."; fi
   for v in CS_INGRESS_NS CS_PG_CONTAINER; do
     [[ -z ${!v-} ]] && continue
     valid_dns1123 "${!v}" || die "$v is not a valid Kubernetes name."
@@ -147,15 +148,15 @@ confirm_name() {
 
 # ---- secrets ----------------------------------------------------------------------------------------------
 # A private directory, in /dev/shm when it is usable (memory only). CS_TMPBASE overrides the base (used by the tests).
-# CS_SHM_DIR overrides /dev/shm (a test hook). If /dev/shm exists but mktemp fails there, the folder is made in
+# CS_SHM_DIR overrides /dev/shm, and only when CS_TEST_MODE=1 (a test hook; ignored otherwise). If /dev/shm exists but mktemp fails there, the folder is made in
 # ${TMPDIR:-/tmp} instead, with a warning.
 init_secdir() {
   [[ -z $SECDIR ]] || return 0
-  local base=${CS_TMPBASE:-} shm=${CS_SHM_DIR:-/dev/shm} made="" old
+  local base=${CS_TMPBASE:-} shm=/dev/shm made="" old
+  [[ ${CS_TEST_MODE:-} != 1 ]] || shm=${CS_SHM_DIR:-/dev/shm}
   old=$(umask); umask 077
   if [[ -z $base && -d $shm && -w $shm ]]; then
-    if made=$(mktemp -d "$shm/configsvc.XXXXXX" 2>/dev/null); then SECDIR_IN_MEMORY=1
-    else made=""; warn "Could not make a private folder in $shm. Falling back to ${TMPDIR:-/tmp}."; fi
+    if ! made=$(mktemp -d "$shm/configsvc.XXXXXX" 2>/dev/null); then made=""; warn "Could not make a private folder in $shm. Falling back to ${TMPDIR:-/tmp}."; fi
   fi
   if [[ -z $made ]]; then
     [[ -n $base ]] || base=${TMPDIR:-/tmp}
@@ -169,13 +170,17 @@ init_secdir() {
 }
 
 # stop_bg: stop the background processes (port-forwards). TERM first (sudo passes it on to kubectl), then KILL.
-# A process that leads its own group is stopped with its whole group.
+# Only a pid that is still a running job of THIS shell is signalled (a finished job's pid may be reused by another
+# process). A process that leads its own group (plain kubectl under setsid) is stopped with its whole group.
 stop_bg() {
-  local p i alive
+  local p i alive running=" "
+  for p in $(jobs -pr 2>/dev/null); do running+="$p "; done
   for p in "${BG_PIDS[@]+"${BG_PIDS[@]}"}"; do
+    [[ $running == *" $p "* ]] || continue
     kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null || true
   done
   for p in "${BG_PIDS[@]+"${BG_PIDS[@]}"}"; do
+    [[ $running == *" $p "* ]] || continue
     alive=1
     for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
       kill -0 "$p" 2>/dev/null || { alive=0; break; }
@@ -187,15 +192,24 @@ stop_bg() {
   BG_PIDS=()
 }
 
-# start_bg COMMAND...: run a command in the background, quiet, with setsid when it exists (own process group), so that
-# stop_bg reaches every process in it. "exec" makes the pid the pid of the command itself (not of a subshell).
+# start_bg COMMAND...: run a command in the background, quiet. "exec" makes the pid the pid of the command itself (not of a
+# subshell). With setsid (own process group) so that stop_bg reaches every process in it, EXCEPT when the command starts with
+# sudo: setsid would drop the controlling terminal, and sudo's credential cache is tied to that terminal ("a terminal is
+# required"). Then sudo itself is the job, and it passes TERM on to kubectl.
 start_bg() {
-  if command -v setsid >/dev/null 2>&1; then
+  if [[ $1 != sudo ]] && command -v setsid >/dev/null 2>&1; then
     ( exec setsid "$@" >/dev/null 2>&1 ) &
   else
     ( exec "$@" >/dev/null 2>&1 ) &
   fi
   BG_PIDS+=("$!")
+}
+
+# need_sudo_ready: when kubectl runs through sudo, a background port-forward cannot ask for a password. Stop with a clear
+# message unless sudo works without one now.
+need_sudo_ready() {
+  [[ ${KC[0]-} == sudo ]] || return 0
+  sudo -n true >/dev/null 2>&1 || die "sudo needs a password, and a background port-forward cannot ask for it. Run 'sudo -v' in this terminal first, then run this step again."
 }
 
 cleanup() {
@@ -217,21 +231,29 @@ install_traps() { trap cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM; 
 
 # Where hidden input comes from. A terminal is always fine. A pipe or file on stdin is accepted ONLY with
 # CS_SECRETS_FROM_STDIN=1 (use "< file" from a private folder; never echo or printf a secret into a pipe, it can be seen in
-# the process list and the shell history). Otherwise the script reads /dev/tty (CS_TTY overrides it, a test hook), or refuses.
+# the process list and the shell history). Otherwise the script reads /dev/tty (CS_TTY overrides it only for a character device or in CS_TEST_MODE=1), or refuses.
 # Sets SECRET_SRC to "stdin" or "tty".
 SECRET_SRC=""
 pick_secret_source() {
   [[ -z $SECRET_SRC ]] || return 0
-  local tty=${CS_TTY:-/dev/tty}
+  local tty; tty=$(secret_tty)
   if [[ -t 0 ]]; then SECRET_SRC=stdin
   elif [[ ${CS_SECRETS_FROM_STDIN:-} == 1 ]]; then SECRET_SRC=stdin
   elif [[ -r $tty ]] && { : < "$tty"; } 2>/dev/null; then SECRET_SRC=tty
   else die "Secrets are asked on a terminal, but there is none (stdin is not a terminal). Run the script in a terminal, or set CS_SECRETS_FROM_STDIN=1 and give the secrets as '< file' from a private folder (mode 600). Never echo or printf a secret into a pipe."
   fi
 }
+# secret_tty: /dev/tty. CS_TTY replaces it only when it is a character device (a real terminal), or with CS_TEST_MODE=1 (tests).
+secret_tty() {
+  if [[ -n ${CS_TTY:-} ]]; then
+    if [[ ${CS_TEST_MODE:-} == 1 || -c $CS_TTY ]]; then printf '%s' "$CS_TTY"; return 0; fi
+    warn "CS_TTY is ignored: it is not a character device (a terminal)." 
+  fi
+  printf '/dev/tty'
+}
 # read_secret_line VAR: one hidden line from the chosen source.
 read_secret_line() {
-  if [[ $SECRET_SRC == tty ]]; then IFS= read -rs "$1" < "${CS_TTY:-/dev/tty}"; else IFS= read -rs "$1"; fi
+  if [[ $SECRET_SRC == tty ]]; then IFS= read -rs "$1" < "$(secret_tty)"; else IFS= read -rs "$1"; fi
 }
 
 # read_secret_file DEST PROMPT [twice]: reads a hidden line and writes it to DEST (mode 600, no newline).

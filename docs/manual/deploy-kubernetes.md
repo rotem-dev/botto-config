@@ -60,7 +60,7 @@ was not run. See section 10.
 For b and c, the nginx example is in section 7. Mode c adds a NetworkPolicy rule for the load balancer (see section 6, problem 1).
 
 **Mode c: read this before you choose it (Not tested).** The two node ports speak **plain http on every address of the node**, not only for the load balancer. The two `LoadBalancer`
-Services carry `loadBalancerSourceRanges` for the load balancer IP/32, but you must **also close the two ports with a firewall** for everyone else. The UI has **no NetworkPolicy**. The NetworkPolicy rule for the API
+Services carry `loadBalancerSourceRanges` for the load balancer IP/32, but you must **also close the two ports with a firewall** for everyone else. Each Service also gets a **NodePort** (30000-32767) on every node address that `loadBalancerSourceRanges` does not protect: `expose` prints the two numbers, and the firewall must block them too (or the whole range), or allow only the load balancer. The UI has **no NetworkPolicy**. The NetworkPolicy rule for the API
 is a second layer (defense in depth). Optional: label the node(s) that should open the ports with `kubectl label node NODE_NAME svccontroller.k3s.cattle.io/enablelb=true` (replace the whole word NODE_NAME with the node name; once one node has the label, ServiceLB runs only on labelled nodes).
 
 **Modes a and b: Traefik v3 may cut the change stream every 60 seconds (Not tested).** Recent k3s versions ship Traefik v3, whose entrypoint read timeout defaults to 60 seconds. Applications poll every 5 seconds, so nothing breaks. An optional fix is in section 6, problem 12.
@@ -219,7 +219,7 @@ bash deploy/scripts/configsvc.sh -n configuration-trial teardown
 What it deletes, and what it asks:
 1. **The namespace** `configuration-trial` with all its workloads and Secrets. You type the namespace name; the text shows the kube context, so check that it is the cluster you mean.
 2. Then "Also drop the database and the three roles?" (default no). If yes:
-   - **The database.** You type the database name. There is **no default**. **Type `configuration_trial`, never `configuration`.** A database that `configuration_owner` does not own needs a second typed word, `drop-foreign-db`.
+   - **The database.** You type the database name. There is **no default**. **Type `configuration_trial`, never `configuration`.** Then you confirm with the word `drop-db:configuration_trial` (a separate word, so that a database and a namespace that share a name are never confirmed by one `--confirm`). A database that `configuration_owner` does not own needs a second typed word, `drop-foreign-db`.
    - **The roles** are dropped **only if no other database uses them**, and only after you type `drop-roles`. It checks every other database for ownership, grants (also grants on the database itself) and objects of those roles. Your first database uses them, so the script says "The roles are NOT dropped" and lists it. This is what you want.
 3. Not touched: the overlay folder `deploy/k8s/overlays/local-configuration-trial/` and the answers file. Delete them by hand if you like (`rm -r` the folder, `rm` the file).
 4. Also remove the trial's Keycloak redirect URIs, DNS records and nginx server blocks by hand.
@@ -442,9 +442,10 @@ metadata:
 spec:
   valuesContent: |-
     additionalArguments:
-      - "--entryPoints.web.transport.respondingTimeouts.readTimeout=0"
-      - "--entryPoints.websecure.transport.respondingTimeouts.readTimeout=0"
+      - "--entryPoints.web.transport.respondingTimeouts.readTimeout=3600s"
+      - "--entryPoints.websecure.transport.respondingTimeouts.readTimeout=3600s"
 ```
+Use a large finite value such as `3600s`, not `0`: `0` removes the slow-client limit for every application behind this Traefik, so one stalled client could hold a connection open for ever. One hour is longer than any normal stream cycle, and Applications reconnect anyway.
 `kubectl apply -f traefik-config.yaml` makes k3s redeploy Traefik (a short break at the front door). To undo it: `kubectl -n kube-system delete helmchartconfig traefik`. Mode a uses `websecure`, mode b uses `web`; the file sets both. If you already have a `HelmChartConfig` named `traefik`, merge the two `additionalArguments` into it instead of replacing it.
 
 ### Other quick checks
@@ -517,7 +518,7 @@ server {
     }
 }
 ```
-**Mode c warning (Not tested).** The two node ports are plain http on **every** address of the node. Besides `loadBalancerSourceRanges` (written by the script for the load balancer IP/32), allow only the load balancer to reach those ports with a firewall on the node. The UI has no NetworkPolicy.
+**Mode c warning (Not tested).** The two node ports are plain http on **every** address of the node. Besides `loadBalancerSourceRanges` (written by the script for the load balancer IP/32), allow only the load balancer to reach those ports with a firewall on the node. Each Service also has a **NodePort** (30000-32767, printed by `expose`) that `loadBalancerSourceRanges` does not protect; its traffic is rewritten to the node IP, which the NetworkPolicy rule allows. Block those two ports (or the whole range 30000-32767) from outside the node, or allow only the load balancer IP. Option to try, **Not tested**: `allocateLoadBalancerNodePorts: false` on the two Services (k3s ServiceLB may forward through the NodePort, so it may break them); the script does not set it. The UI has no NetworkPolicy.
 
 **Mode b** is the same, but both `upstream` blocks point to Traefik's plain http port on the node (`server 10.0.0.5:80;`) and `Host $host` must stay, because Traefik routes by host name.
 For modes a and b the front door is Traefik: see section 6, problem 12 (its default timeout may cut the stream). Keep a port-80 server that redirects to https if you like. Check the syntax and reload: `sudo nginx -t && sudo systemctl reload nginx`.

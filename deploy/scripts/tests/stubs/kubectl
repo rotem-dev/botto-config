@@ -32,6 +32,9 @@ case $1 in
       "get storageclass") printf 'NAME  PROVISIONER\nlocal-path (default)  rancher.io/local-path\n' ;;
       *"statefulset -A"*) printf 'infra  postgres\ndefault  redis\n' ;;
       *"get svc --no-headers"*) printf 'postgres 10.43.0.5 5432\npostgres-headless None 5432\n' ;;
+      *"get svc configuration-api-lb configuration-admin-ui-lb"*jsonpath*) printf 'configuration-api-lb 31234
+configuration-admin-ui-lb 31567
+' ;;
       "get svc") printf 'NAME  TYPE\nconfiguration-api  ClusterIP\n' ;;
       "get pods") printf 'NAME  READY\nconfiguration-api-0  1/1\n' ;;
       "get ingress") printf 'NAME  CLASS\nconfiguration-api  traefik\n' ;;
@@ -126,7 +129,7 @@ case $1 in
           "CREATE DATABASE "*) echo configuration_owner > "$st/db_owner"; mutlog "sql CREATE DATABASE" ;;
           "ALTER DATABASE "*) echo configuration_owner > "$st/db_owner"; mutlog "sql ALTER DATABASE" ;;
           "DROP DATABASE "*) rm -f "$st/db_owner"; mutlog "sql DROP DATABASE" ;;
-          "DROP ROLE "*) r=${line#DROP ROLE IF EXISTS \"}; r=${r%%\"*}; sed -i "/^$r|/d" "$st/roles"; mutlog "sql DROP ROLE $r" ;;
+          "DROP ROLE "*) [[ -z ${STUB_FAIL_DROPROLE:-} ]] || { echo "ERROR: role is still in use" >&2; exit 1; }; r=${line#DROP ROLE IF EXISTS \"}; r=${r%%\"*}; sed -i "/^$r|/d" "$st/roles"; mutlog "sql DROP ROLE $r" ;;
           "CREATE EXTENSION"*) mutlog "sql CREATE EXTENSION" ;;
         esac
       done < "$S/log/stdin.$n"

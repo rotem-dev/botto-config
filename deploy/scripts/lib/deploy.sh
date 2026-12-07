@@ -106,9 +106,14 @@ cmd_deploy() {
 ossl() { if [[ ${KC[0]} == sudo ]]; then sudo openssl "$@"; else openssl "$@"; fi; }
 
 # host_in_cert HOST SANTEXT: the host is listed as DNS:host, or covered by a wildcard DNS:*.rest
+# The match ignores case. A host without a dot never matches a wildcard (the wildcard covers one label only).
 host_in_cert() {
-  local h=$1 s=" ${2//,/ } " rest=${1#*.}
-  [[ $s == *" DNS:$h "* || $s == *" DNS:*.$rest "* ]]
+  local h=${1,,} s rest
+  s=" ${2//,/ } "; s=${s,,}
+  [[ $s == *" dns:$h "* ]] && return 0
+  [[ $h == *.* ]] || return 1
+  rest=${h#*.}
+  [[ $s == *" dns:*.$rest "* ]]
 }
 
 # check_tls_files CERT KEY HOST...: fails (returns 1) with a clear message. Prints no key material.
@@ -150,9 +155,28 @@ Hint for the external nginx (it ends TLS and forwards plain http to this node):
 
 WARNING (Not tested): the ports $CS_UI_PORT and $CS_API_PORT speak plain http on EVERY address of this node, not only for the load balancer.
   * The Services carry loadBalancerSourceRanges for $CS_LB_IP/32 only. Also close the two ports with a firewall for everyone else.
+  * Each LoadBalancer Service ALSO gets a NodePort (range 30000-32767) on every node address. loadBalancerSourceRanges does NOT
+    protect it, and its traffic arrives from the node IP, which the NetworkPolicy rule allows. 'expose' prints the two allocated
+    node ports. With the firewall, block those two ports (or the whole range 30000-32767) from outside the node, or allow only $CS_LB_IP.
+  * Option to try (Not tested; k3s ServiceLB may forward through the NodePort, so it may break the ports): allocateLoadBalancerNodePorts: false
+    on the two Services. This script does not set it.
   * The UI has no NetworkPolicy. The API has one (a second layer: it lets in $CS_LB_IP and $CS_NODE_IP on 8080).
   * Optional: to open the ports only on chosen nodes, label them: kubectl label node NODE_NAME svccontroller.k3s.cattle.io/enablelb=true
 EOT
+}
+
+# print_nodeports: mode c. Every LoadBalancer Service also gets a NodePort (30000-32767) on every node address.
+print_nodeports() {
+  local np
+  np=$(kc -n "$CS_NAMESPACE" get svc configuration-api-lb configuration-admin-ui-lb \
+         -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.ports[0].nodePort}{"\n"}{end}' 2>/dev/null) || np=""
+  if [[ -n $np ]]; then
+    say "Allocated node ports (service, nodePort):"
+    printf '%s\n' "$np" | sed 's/^/  /'
+    say "These two ports are open on EVERY address of the node. loadBalancerSourceRanges does not protect them. Block them from outside the node (or block the whole range 30000-32767), or allow only $CS_LB_IP."
+  else
+    warn "Could not read the allocated node ports. Run: $KUBECTL -n $CS_NAMESPACE get svc configuration-api-lb configuration-admin-ui-lb -o wide"
+  fi
 }
 
 help_expose() { cat <<'EOT'
@@ -165,8 +189,9 @@ configsvc.sh expose
     b) Traefik Ingress, plain http (entrypoint web, no tls block) behind a load balancer that ends TLS.
     c) Two Services of type LoadBalancer (k3s ServiceLB opens your two ports on the node, with
        loadBalancerSourceRanges for the load balancer IP/32) and one extra NetworkPolicy rule on 8080 for the load
-       balancer IP/32 and the node IP/32 (a second layer); prints an nginx upstream hint. Not tested. The two ports
-       are plain http on every node address: close them with a firewall. The UI has no NetworkPolicy.
+       balancer IP/32 and the node IP/32 (a second layer); prints an nginx upstream hint and the two node ports that
+       Kubernetes allocates. Not tested. Your two ports AND those node ports are plain http on every node address:
+       close them with a firewall. The UI has no NetworkPolicy.
   The ingress class is asked too (default traefik).
 EOT
 }
@@ -183,6 +208,7 @@ cmd_expose() {
     [[ -n ${!k-} ]] || miss=1
   done
   if (( miss )); then ask_overlay_basics; fi
+  validate_overlay_basics    # reused values (environment, answers file) get the same checks as the questions
   if [[ $CS_EXPOSE_MODE == a ]]; then
     # The certificate is checked BEFORE anything is written: a failed check leaves the overlay and the cluster as they were.
     ask CS_TLS_CERT "Path of the certificate file (full chain, PEM)" "" valid_path
@@ -203,6 +229,7 @@ cmd_expose() {
   if (( ! DRYRUN )); then
     say "Ingresses:"; kc -n "$CS_NAMESPACE" get ingress 2>&1 | sed 's/^/  /' || true
     say "Services:";  kc -n "$CS_NAMESPACE" get svc 2>&1 | sed 's/^/  /' || true
+    if [[ $CS_EXPOSE_MODE == c ]]; then print_nodeports; fi
   fi
   if [[ $CS_EXPOSE_MODE == a || $CS_EXPOSE_MODE == b ]]; then
     say "Note: newer k3s ships Traefik v3, whose default read timeout may cut the change stream about every 60 seconds. Applications still poll, so this is harmless but noisy. An optional fix (not applied by this script, Not tested) is in docs/manual/deploy-kubernetes.md, section 6, problem 12."
@@ -258,11 +285,14 @@ cmd_verify() {
   VERIFY_FAILS=0
   local api_port=${CS_PF_API:-18080} ops_port=${CS_PF_OPS:-19090} ui_port=${CS_PF_UI:-18081} c
   valid_port "$api_port" && valid_port "$ops_port" && valid_port "$ui_port" || die "CS_PF_API, CS_PF_OPS and CS_PF_UI must be ports."
+  if [[ -n ${CS_KC_URL:-} ]]; then valid_url "$CS_KC_URL" || die "CS_KC_URL is not valid (http:// or https://, a host name, no quotes or spaces)."; fi
+  if [[ -n ${CS_KC_REALM:-} ]]; then valid_word "$CS_KC_REALM" || die "CS_KC_REALM is not valid (letters, digits, dot, underscore, dash)."; fi
 
   say "Pods:"; kc -n "$CS_NAMESPACE" get pods 2>&1 | sed 's/^/  /' || true
   if (( DRYRUN )); then
     say "[dry-run] would port-forward deployment/configuration-api $ops_port:9090, service/configuration-api $api_port:80 and service/configuration-admin-ui $ui_port:80, and check the status codes."
   else
+    need_sudo_ready
     start_forward deployment/configuration-api "$ops_port:9090"
     start_forward service/configuration-api "$api_port:80"
     start_forward service/configuration-admin-ui "$ui_port:80"
@@ -306,16 +336,18 @@ token_test() {
     cid=${cid%$'\r'}
   fi
   valid_word "$cid" || die "That client id is not valid."
-  if [[ $CS_KC_URL == http://* ]]; then
+  local -a proto=(--proto '=https')
+  if [[ ${CS_KC_URL,,} == http://* ]]; then
     warn "The Keycloak address is plain http: the client secret would cross the network without encryption."
     confirm "Send the client secret over plain http anyway? (test networks only)" n CS_TOKEN_OVER_HTTP || { warn "Token test skipped."; return 0; }
+    proto=()
   fi
   read_secret_file "$SECDIR/tok.secret" "Client secret of $cid"
   if (( DRYRUN )); then
     say "[dry-run] would request a token (client_credentials) from $CS_KC_URL/realms/$CS_KC_REALM/protocol/openid-connect/token and call the API."
     return 0
   fi
-  code=$(curl -sS -o "$SECDIR/tok.json" -w '%{http_code}' --max-time 20 \
+  code=$(curl -sS "${proto[@]+"${proto[@]}"}" -o "$SECDIR/tok.json" -w '%{http_code}' --max-time 20 \
            --data-urlencode "grant_type=client_credentials" \
            --data-urlencode "client_id=$cid" \
            --data-urlencode "client_secret@$SECDIR/tok.secret" \

@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Fake setsid for run-tests.sh: records the call, marks the environment (see the sudo stub), then runs the command.
+S=${STUB_DIR:?STUB_DIR is not set}
+mkdir -p "$S/log"
+printf 'setsid %s\n' "$*" >> "$S/log/setsid.log"
+export STUB_VIA_SETSID=1
+exec "$@"
