@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Fake sudo for run-tests.sh. Records the call, then runs the command (found on PATH, so the fake kubectl).
+#   STUB_SUDO_ALLOW=kubectl   only that command is allowed; "-n -l CMD" answers for it, any other command is refused.
 #   STUB_SUDO_FAIL=1   "sudo -n ..." fails, as when a password is needed and the cached credentials are gone.
 # Like a real sudo it does NOT exec: it stays as the parent of the command, so a child process exists that a careless
 # stop would leave behind. It records its own pid in log/sudo.pids.
@@ -10,6 +11,12 @@ mkdir -p "$S/log"
 printf 'sudo %s\n' "$*" >> "$S/log/sudo.log"
 echo $$ >> "$S/log/sudo.pids"
 if [[ ${STUB_VIA_SETSID:-} == 1 ]]; then echo "sudo: a terminal is required to read the password" >&2; exit 1; fi
+if [[ $1 == -n && ${2-} == -l && -z ${STUB_SUDO_ALLOW:-} ]]; then exit 0; fi
+if [[ -n ${STUB_SUDO_ALLOW:-} ]]; then
+  a=("$@"); [[ ${a[0]} == -n ]] && a=("${a[@]:1}")
+  if [[ ${a[0]} == -l ]]; then [[ ${a[1]-} == "$STUB_SUDO_ALLOW" ]]; exit $?; fi
+  [[ ${a[0]} == "$STUB_SUDO_ALLOW" ]] || { echo "sudo: Sorry, user is not allowed to execute '${a[0]}'" >&2; exit 1; }
+fi
 if [[ ${STUB_SUDO_FAIL:-} == 1 && $1 == -n ]]; then exit 1; fi
 if [[ $1 == -n ]]; then shift; fi
 "$@" & child=$!

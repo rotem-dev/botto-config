@@ -103,7 +103,7 @@ cmd_deploy() {
 
 # ---- TLS file checks (mode a) -----------------------------------------------------------------------------
 # openssl as the same user that will read the files (sudo when kubectl runs with sudo). Nothing secret is printed.
-ossl() { if is_sudo_word "${KC[0]}"; then sudo openssl "$@"; else openssl "$@"; fi; }
+ossl() { if is_sudo_word "${KC[0]}"; then "${KC[0]}" openssl "$@"; else openssl "$@"; fi; }
 
 # host_in_cert HOST SANTEXT: the host is listed as DNS:host, or covered by a wildcard DNS:*.rest
 # The match ignores case. A host without a dot never matches a wildcard (the wildcard covers one label only).

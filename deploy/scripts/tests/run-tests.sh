@@ -648,6 +648,14 @@ check "verify with sudo kubectl passes and starts no setsid port-forward" bash -
 BASE_STATE; EXTRA_ENV=(KUBECTL="sudo kubectl" STUB_SUDO_FAIL=1 CS_VERIFY_TOKEN=n CS_VERIFY_PUBLIC=n)
 run_cs --yes verify
 check "verify stops with 'sudo -v' advice when sudo needs a password" bash -c "test $RC -ne 0 && grep -q 'sudo -v' '$ERR' && ! grep -q 'port-forward' '$STUB_DIR/log/argv.log'"
+# sudo rule that allows only kubectl: no timeout wrapper, one note, verify still works
+BASE_STATE; EXTRA_ENV=(KUBECTL="sudo kubectl" STUB_SUDO_ALLOW=kubectl CS_VERIFY_TOKEN=n CS_VERIFY_PUBLIC=n)
+run_cs --yes verify
+check "verify works when sudo allows only kubectl (no timeout wrapper) and prints the note" bash -c "test $RC -eq 0 && grep -q 'sudo -n kubectl.*port-forward' '$STUB_DIR/log/sudo.log' && ! grep -q 'sudo -n timeout' '$STUB_DIR/log/sudo.log' && grep -q \"sudo does not allow 'timeout'\" '$ERR' '$OUT'"
+reset_cluster; set_state
+( export PATH="$T/bin:$PATH" STUB_DIR; source "$HERE/../lib/common.sh"; KC=(sudo -E kubectl)
+  start_bg "${KC[@]}" -n x port-forward deployment/a 1:2; sleep 1; stop_bg ) >"$STUB_DIR/sudo-opt.out" 2>&1
+check "start_bg: sudo options skip timeout and print a note" grep -q 'time limit (CS_FORWARD_MAX) is off' "$STUB_DIR/sudo-opt.out"
 EXTRA_ENV=()
 # -- N3: stop_bg signals only running jobs of this shell
 UNREL=$(bash -c 'sleep 30 >/dev/null 2>&1 & echo $!')

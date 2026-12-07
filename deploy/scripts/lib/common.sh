@@ -205,7 +205,7 @@ stop_bg() {
       if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then left+=" $port"; fi
     done
     if [[ -n $left ]]; then
-      warn "A port-forward that runs through sudo may still be running (port(s):$left still accept connections). It stops by itself after CS_FORWARD_MAX seconds when 'timeout' exists. To stop it now, run: sudo pkill -f 'kubectl.*port-forward.*<port>' (use the port number from above; check first with: pgrep -af port-forward)."
+      warn "A port-forward that runs through sudo may still be running (port(s):$left still accept connections). It stops by itself after CS_FORWARD_MAX seconds when 'timeout' exists. To stop it now, run: sudo pkill -f 'port-forward .* <port>:' (use the port number from above). It may also match port-forwards of other users, so check first with: pgrep -af 'port-forward .* <port>:'."
     fi
   fi
   BG_PIDS=(); BG_SUDO_PORTS=()
@@ -224,8 +224,15 @@ start_bg() {
     shift
     local cmd=("$@")
     # --foreground keeps timeout in the same process group as sudo (so a group signal reaches it); used only when supported.
-    if [[ ${1-} != -* ]] && timeout --foreground 1 true >/dev/null 2>&1; then cmd=(timeout --foreground "$max" "$@")
-    elif [[ ${1-} != -* ]] && command -v timeout >/dev/null 2>&1; then cmd=(timeout "$max" "$@"); fi
+    # timeout always goes inside sudo (never outside: it could not stop a root process). It is used only when sudo allows it
+    # ("sudo -n -l timeout" succeeds); a sudo rule that allows only kubectl would refuse "sudo timeout ..." and the forward would not start.
+    if [[ ${1-} == -* ]]; then
+      say "sudo options are used ('$1'), so the port-forward time limit (CS_FORWARD_MAX) is off; stop_bg still stops it." >&2
+    elif ! command -v timeout >/dev/null 2>&1; then :
+    elif ! "$sudo" -n -l timeout >/dev/null 2>&1; then
+      say "sudo does not allow 'timeout'; the port-forward time limit (CS_FORWARD_MAX) is off; stop_bg still stops it." >&2
+    elif timeout --foreground 1 true >/dev/null 2>&1; then cmd=(timeout --foreground "$max" "$@")
+    else cmd=(timeout "$max" "$@"); fi
     set -m
     ( exec "$sudo" -n "${cmd[@]}" </dev/null >/dev/null 2>&1 ) &
     set +m
